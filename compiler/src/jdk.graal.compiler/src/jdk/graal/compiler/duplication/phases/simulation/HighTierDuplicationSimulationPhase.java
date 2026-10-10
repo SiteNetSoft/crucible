@@ -487,7 +487,8 @@ public class HighTierDuplicationSimulationPhase extends SingleRunSubphase<CorePr
                 final double noPruningMinFrequency = Double.MIN_VALUE;
                 // Do not ignore basic blocks if profiles are not trusted. Also process everything
                 // for very hot code that is globally prioritized for optimization.
-                if (!cfgFrequencyInfo.isTrusted() || GlobalProfilesOptimizationUtility.shouldPrioritizeForOptimization(graph)) {
+                if (!cfgFrequencyInfo.isTrusted() ||
+                                (GlobalProfilesOptimizationUtility.shouldPrioritizeForOptimization(graph) && !DuplicationOptions.SimulationPruneUnlikelyBranchesInHotCode.getValue(graph.getOptions()))) {
                     return noPruningMinFrequency;
                 }
                 if (!DuplicationOptions.SimulationPruneUnlikelyBranches.getValue(graph.getOptions())) {
