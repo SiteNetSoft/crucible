@@ -300,6 +300,15 @@ public final class CruciblePolicyFactory extends SubstratePolicyFactory {
 
         @Override
         public boolean shouldExpand(CutoffNode node) {
+            /*
+             * Refused here rather than in shouldInline: the inliner takes a call together with the
+             * callees bundled under it, without asking about each, so only a call never expanded is
+             * sure to stay a call.
+             */
+            if (ColdAwarePolicy.isHotCalleeToKeepWhole(node)) {
+                HOT_CALLEES_KEPT_WHOLE.incrementAndGet();
+                return false;
+            }
             if (!node.isForceInlined() && isCold(node.callTree().root().getReadonlySubgraph().method()) &&
                             node.targetMethod().getCodeSize() > CrucibleOptions.CrucibleColdInlineMaximumBytecodes.getValue()) {
                 COLD_EXPANSIONS_REFUSED.incrementAndGet();
@@ -352,11 +361,6 @@ public final class CruciblePolicyFactory extends SubstratePolicyFactory {
 
         @Override
         public boolean shouldInline(CallTreeNode node, int expansionRound) {
-            if (isHotCalleeToKeepWhole(node)) {
-                node.setDontInlineCause(DontInlineCause.CostBenefit);
-                HOT_CALLEES_KEPT_WHOLE.incrementAndGet();
-                return false;
-            }
             boolean wouldInline = super.shouldInline(node, expansionRound);
             if (!isIntoColdMethod(node)) {
                 return wouldInline;

@@ -308,7 +308,7 @@ public final class CrucibleProfileFeature implements InternalFeature {
             System.out.println("Crucible: " + CruciblePolicyFactory.HOT_INLINES_ALLOWED.get() + " inlines allowed on profile evidence that the static budget refused, " +
                             CruciblePolicyFactory.HOT_ROOT_INLINES.get() + " more for being in a method the run spent its time in.");
             if (CruciblePolicyFactory.HOT_CALLEES_KEPT_WHOLE.get() > 0) {
-                System.out.println("Crucible: " + CruciblePolicyFactory.HOT_CALLEES_KEPT_WHOLE.get() + " calls to a method the run spent its time in kept out of a caller that did less of the work.");
+                System.out.println("Crucible: " + CruciblePolicyFactory.HOT_CALLEES_KEPT_WHOLE.get() + " expansions refused of a call to a method the run spent its time in, from a caller that did less of the work.");
             }
             if (CruciblePolicyFactory.FRESH_ARGUMENT_CALLS.get() > 0) {
                 System.out.println("Crucible: " + CruciblePolicyFactory.FRESH_ARGUMENT_CALLS.get() + " call benefits counted more for an argument allocated for the call.");
