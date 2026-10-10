@@ -85,6 +85,9 @@ public final class CruciblePolicyFactory extends SubstratePolicyFactory {
     /** Inlines allowed because the method being compiled is where the run spent its time. */
     public static final AtomicLong HOT_ROOT_INLINES = new AtomicLong();
 
+    /** Hot callees kept out of a caller that did less of the work, so that they keep their own budget. */
+    public static final AtomicLong HOT_CALLEES_KEPT_WHOLE = new AtomicLong();
+
     /** Callees a cold method was not allowed to look into at all. */
     public static final AtomicLong COLD_EXPANSIONS_REFUSED = new AtomicLong();
 
@@ -349,6 +352,11 @@ public final class CruciblePolicyFactory extends SubstratePolicyFactory {
 
         @Override
         public boolean shouldInline(CallTreeNode node, int expansionRound) {
+            if (isHotCalleeToKeepWhole(node)) {
+                node.setDontInlineCause(DontInlineCause.CostBenefit);
+                HOT_CALLEES_KEPT_WHOLE.incrementAndGet();
+                return false;
+            }
             boolean wouldInline = super.shouldInline(node, expansionRound);
             if (!isIntoColdMethod(node)) {
                 return wouldInline;
@@ -406,6 +414,30 @@ public final class CruciblePolicyFactory extends SubstratePolicyFactory {
                 return false;
             }
             return node.getCostBenefit().relativeBenefit() > InliningMath.defaultInliningThreshold(node, expansionRound) / boost;
+        }
+
+        /**
+         * Whether this callee is where the run spent its time, mostly in what it calls, and the root
+         * did less of the recorded work than the callee. Inlined there, the callee's own calls share
+         * the budget of a root that ran less, which can run out before the code that takes the time:
+         * a stream driver inlined into its hot caller's caller left the stream code under it out,
+         * and the benchmark 13% slower. Compiled on its own, the callee spends its own budget on it.
+         * A callee whose time is its own, such as a hash table lookup, is inlined as before.
+         */
+        private static boolean isHotCalleeToKeepWhole(CallTreeNode node) {
+            if (!CrucibleOptions.CrucibleKeepHotCalleesWhole.getValue() || node.isForceInlined() || !(PGOProfilesLookup.singletonOrNull() instanceof CrucibleProfilesLookup profiles)) {
+                return false;
+            }
+            CrucibleCallTree tree = CrucibleProfileFeature.callTree(null);
+            if (tree == null || !tree.isSampled() || !(node.targetMethod() instanceof HostedMethod callee) ||
+                            !(node.callTree().root().getReadonlySubgraph().method() instanceof HostedMethod root) || root.equals(callee)) {
+                return false;
+            }
+            double inclusive = tree.inclusiveShare(callee);
+            if (inclusive < CrucibleOptions.CrucibleHotRootShare.getValue() || tree.selfShare(callee) >= inclusive / 2) {
+                return false;
+            }
+            return profiles.workShare(root) < profiles.workShare(callee);
         }
 
         /** Whether the profile saw this callee take a meaningful share of the recorded run. */

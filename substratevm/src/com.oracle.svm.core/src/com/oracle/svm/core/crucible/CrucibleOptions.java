@@ -136,6 +136,9 @@ public final class CrucibleOptions {
     @Option(help = "Share of the recorded work a method needs for the inliner to spend more on it.", type = OptionType.Expert)//
     public static final HostedOptionKey<Double> CrucibleHotRootShare = new HostedOptionKey<>(0.01);
 
+    @Option(help = "Keeps a method the run spent its time in, whose time is in what it calls, from being inlined into a caller that did less of the recorded work. Needs sampled stacks.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Boolean> CrucibleKeepHotCalleesWhole = new HostedOptionKey<>(false);
+
     @Option(help = "Share of the sampled time a method and what it calls need for its calls to be resolved context by context.", type = OptionType.Expert)//
     public static final HostedOptionKey<Double> CrucibleHotContextShare = new HostedOptionKey<>(0.01);
 
