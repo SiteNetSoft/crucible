@@ -273,7 +273,9 @@ eight processors, and takes 1 to 2.5% longer, still ahead of Oracle's binary (10
 processor, 3.1 s against 4.8 on eight). Over the fourteen Renaissance benchmarks it is level in time and
 memory (geometric means 0.994 and 0.993, three rounds), except akka-uct, which runs 5% slower and peaks
 18% lower, at 949 MB and not 1,159; the Quarkus and Spring services answer as many requests in the same
-memory, with and without `-Xms`. It stays off by default; for a batch program whose memory matters more
+memory, with and without `-Xms`. A larger multiple gives the memory back before the time: with 3,
+google-java-format with four times the sources peaks at 844 to 884 MB and akka-uct still runs 4 to 6%
+slower. It stays off by default; for a batch program whose memory matters more
 than a few percent of time, try it, or give it an `-Xmx`.
 
 The collector scans the young generation on several threads (build with `-H:-ParallelYoungCollection` to keep it on one), and `-XX:ParallelYoungCollectionThreads=<n>` sets how many at run time, the thread that runs the collection included (the default is the processors the program may use, which in a container is its limit, up to 9; with one processor, collections stay serial).
