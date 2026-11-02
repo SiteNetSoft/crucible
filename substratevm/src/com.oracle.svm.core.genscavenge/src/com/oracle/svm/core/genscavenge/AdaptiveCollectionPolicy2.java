@@ -542,8 +542,13 @@ class AdaptiveCollectionPolicy2 extends AdaptiveCollectionPolicy2Base {
         if (completeCollection) {
             majorCollectionEnd();
             UnsignedWord oldUsed = UnsignedUtils.max(acc.getOldGenerationBeforeChunkBytes(), acc.getOldGenerationAfterChunkBytes());
-            if (SerialGCOptions.SerialGCOldCapacityFromLive.getValue() && oldLive.multiply(2).belowOrEqual(oldUsed)) {
-                /* Mostly garbage went: what the old generation held was its capacity, not its need. */
+            if (SerialGCOptions.SerialGCOldCapacityFromLive.getValue() && cause == GenScavengeGCCause.OnAllocation && oldLive.multiply(2).belowOrEqual(oldUsed)) {
+                /*
+                 * Mostly garbage went: what the old generation held was its capacity, not its need.
+                 * An explicit collection, as a benchmark harness's before every iteration, is left
+                 * out: it keeps little because the program is between phases, not because it needs
+                 * little.
+                 */
                 int factor = SerialGCOptions.SerialGCOldGrowthFactor.getValue() > 0 ? SerialGCOptions.SerialGCOldGrowthFactor.getValue() : 2;
                 oldUsed = UnsignedUtils.min(oldUsed, UnsignedUtils.max(oldLive.multiply(factor), Word.unsigned(OLD_GROWTH_MIN_BYTES)));
             }

@@ -77,7 +77,7 @@ public final class SerialGCOptions {
                     "Serial GC with collection policy 'Adaptive2' only.", type = OptionType.User)//
     public static final RuntimeOptionKey<Integer> SerialGCOldGrowthFactor = new RuntimeOptionKey<>(2, SerialGCOptions::validateSerialRuntimeOption);
 
-    @Option(help = "Size the old generation from what a complete collection kept, not from what it held before: when a complete collection reclaims at least half, the " +
+    @Option(help = "Size the old generation from what a complete collection kept, not from what it held before: when a complete collection that allocation asked for (not System.gc()) reclaims at least half, the " +
                     "old generation's next capacity counts at most SerialGCOldGrowthFactor (2 if 0) times what it kept. Otherwise every complete collection raises the " +
                     "capacity by about one young collection's promotion, so a long run keeps growing while what it keeps does not. " +
                     "Serial GC with collection policy 'Adaptive2' only.", type = OptionType.User)//
