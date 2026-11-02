@@ -77,6 +77,12 @@ public final class SerialGCOptions {
                     "Serial GC with collection policy 'Adaptive2' only.", type = OptionType.User)//
     public static final RuntimeOptionKey<Integer> SerialGCOldGrowthFactor = new RuntimeOptionKey<>(2, SerialGCOptions::validateSerialRuntimeOption);
 
+    @Option(help = "Size the old generation from what a complete collection kept, not from what it held before: when a complete collection reclaims at least half, the " +
+                    "old generation's next capacity counts at most SerialGCOldGrowthFactor (2 if 0) times what it kept. Otherwise every complete collection raises the " +
+                    "capacity by about one young collection's promotion, so a long run keeps growing while what it keeps does not. " +
+                    "Serial GC with collection policy 'Adaptive2' only.", type = OptionType.User)//
+    public static final RuntimeOptionKey<Boolean> SerialGCOldCapacityFromLive = new RuntimeOptionKey<>(false, SerialGCOptions::validateSerialRuntimeOption);
+
     @Option(help = "Number of young collections an object survives before it is promoted to the old generation: 0 promotes straight from eden, which suits programs " +
                     "whose objects either die at once or live long, and costs programs whose objects live for a few collections. -2, the default, starts at 1 and goes to 0 for as long as " +
                     "most of what survives one collection survives the next as well. -3 starts at 2 instead, comes down to 1 and to 0 as most of what reaches an age reaches the next, " +
