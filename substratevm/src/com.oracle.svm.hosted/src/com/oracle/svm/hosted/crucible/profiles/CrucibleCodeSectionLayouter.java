@@ -39,13 +39,13 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import jdk.graal.compiler.code.CompilationResult;
 
 /**
- * Orders the code section by how often the profile saw each method run.
+ * Orders the code section by how much of the recorded run each method did.
  * <p>
  * The community edition lays methods out alphabetically by name, which scatters the code a run
  * actually executes across the whole section. A profiled image typically executes a small fraction
- * of what it contains -- a few hundred methods out of several thousand -- so ordering by recorded
- * call count puts that working set together and pushes everything never observed to the end, which
- * is the classic profile-guided layout win for instruction locality and startup paging.
+ * of what it contains -- a few hundred methods out of several thousand -- so ordering by what the
+ * profile recorded puts that working set together and pushes everything never observed to the end,
+ * which is the classic profile-guided layout win for instruction locality and startup paging.
  * <p>
  * Methods the profile says nothing about keep the alphabetical order the community edition would
  * have given them, so the layout stays deterministic between builds of the same profile.
@@ -92,8 +92,13 @@ public final class CrucibleCodeSectionLayouter implements CodeSectionLayouter {
             executed = new ArrayList<>(started);
             executed.addAll(rest);
         } else {
-            /* Hottest first, ties and unobserved methods by name so the layout is reproducible. */
-            executed.sort(Comparator.comparingLong(profiles::getCallCountOrZero).reversed().thenComparing(HostedMethod::getQualifiedName));
+            /*
+             * Most recorded work first, then most calls, ties and unobserved methods by name so the
+             * layout is reproducible. A call count alone puts a loop entered a few times among the
+             * code that ran once while starting, where the size of that code decides where it lands.
+             */
+            executed.sort(Comparator.comparingDouble(profiles::workShare).reversed().thenComparing(Comparator.comparingLong(profiles::getCallCountOrZero).reversed())
+                            .thenComparing(HostedMethod::getQualifiedName));
         }
         unobserved.sort(Comparator.comparing(HostedMethod::getQualifiedName));
         hot = executed.size();
@@ -106,7 +111,7 @@ public final class CrucibleCodeSectionLayouter implements CodeSectionLayouter {
     }
 
     public String summary() {
-        return "Crucible: code section ordered by " + (byStartupOrder ? "startup sequence" : "call count") + ", " +
+        return "Crucible: code section ordered by " + (byStartupOrder ? "startup sequence" : "recorded work") + ", " +
                         hot + " observed methods first" + (byStartupOrder ? " (" + ordered + " in recorded startup order)" : "") +
                         ", " + cold + " never observed after them.";
     }
