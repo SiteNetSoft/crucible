@@ -259,6 +259,23 @@ in either setting; the mode goes with the eden size the policy chooses, and a co
 show a 10% difference that is only which mode each run landed in.
 `-XX:SerialGCOldGrowthFactor=<n>` sets the multiple at run time, and 0 waits for the capacity as before.
 
+The policy sizes the old generation from the most it has held, so on a program whose live data grows
+for a long time the capacity rises with every complete collection, whatever the collection kept: on
+google-java-format, given four times the sources on one processor, the heap before each complete
+collection climbed from 69 to 732 MB while what each kept stayed at 25 to 230 MB, and the run peaked at
+891 MB where Oracle's binary, collecting three times as often, peaked at 574.
+`-XX:+SerialGCOldCapacityFromLive` caps that at the multiple `SerialGCOldGrowthFactor` gives of what the
+collection kept, when it kept half or less, for complete collections that allocation asked for and not
+`System.gc()`, which a benchmark harness calls between iterations, when little is alive.
+Measured on 2026-11-02, the same binary with and without it: google-java-format peaks 11% lower on one
+processor (369 MB and not 409), 20% lower with four times the sources (733 and not 922) and 15% lower on
+eight processors, and takes 1 to 2.5% longer, still ahead of Oracle's binary (10.9 s against 12.0 on one
+processor, 3.1 s against 4.8 on eight). Over the fourteen Renaissance benchmarks it is level in time and
+memory (geometric means 0.994 and 0.993, three rounds), except akka-uct, which runs 5% slower and peaks
+18% lower, at 949 MB and not 1,159; the Quarkus and Spring services answer as many requests in the same
+memory, with and without `-Xms`. It stays off by default; for a batch program whose memory matters more
+than a few percent of time, try it, or give it an `-Xmx`.
+
 The collector scans the young generation on several threads (build with `-H:-ParallelYoungCollection` to keep it on one), and `-XX:ParallelYoungCollectionThreads=<n>` sets how many at run time, the thread that runs the collection included (the default is the processors the program may use, which in a container is its limit, up to 9; with one processor, collections stay serial).
 Programs that spend much of their time in young collections on several threads of their own gain the most: on eight processors, with a profile, akka-uct runs 15% faster than on one thread and peaks at 1.2 GB and not 1.9, scala-stm-bench7 and reactors 12% faster, and scrabble 7%.
 The fourteen Renaissance benchmarks run 3.6% faster on eight processors (geometric mean; scala-kmeans, the one that loses most, 1.6% slower) and level on two, and the Quarkus and Spring services answer as many requests in the same memory.
