@@ -149,7 +149,7 @@ public final class LinearScanOptimizeSpillPositionPhase extends LinearScanAlloca
             if (defBlock.equals(spillBlock)) {
                 debug.log(DebugContext.VERBOSE_LEVEL, "Definition is the best choice: %s", defBlock);
                 // definition is the best choice
-                interval.setSpillState(SpillState.StoreAtDefinition);
+                storeAtDefinitionOrLocally(interval, defBlock);
                 return;
             }
             assert defBlock.dominates(spillBlock);
@@ -162,13 +162,13 @@ public final class LinearScanOptimizeSpillPositionPhase extends LinearScanAlloca
                 debug.log(DebugContext.VERBOSE_LEVEL, "Definition has lower frequency %s (%f) is lower than spill block %s (%f)", defBlock, defBlock.getRelativeFrequency(), spillBlock,
                                 spillBlock.getRelativeFrequency());
                 // better spill block has the same frequency -> do nothing
-                interval.setSpillState(SpillState.StoreAtDefinition);
+                storeAtDefinitionOrLocally(interval, defBlock);
                 return;
             }
 
             if (!spillBlock.canUseBlockAsSpillTarget()) {
                 debug.log(DebugContext.VERBOSE_LEVEL, "Spilling to block %s is disabled", spillBlock);
-                interval.setSpillState(SpillState.StoreAtDefinition);
+                storeAtDefinitionOrLocally(interval, defBlock);
                 return;
             }
 
@@ -193,6 +193,31 @@ public final class LinearScanOptimizeSpillPositionPhase extends LinearScanAlloca
             betterSpillPosWithLowerProbability.increment(debug);
             interval.setSpillDefinitionPos(spillOpId);
         }
+    }
+
+    /**
+     * Stores at the definition, unless the blocks where the interval is moved to the stack run
+     * much less often than the definition. With several rarely taken paths that each need the value
+     * on the stack, their common dominator is often the definition itself, and a store there runs
+     * on the frequent path every time; keeping the stores where the moves are leaves it on the rare
+     * paths.
+     */
+    private void storeAtDefinitionOrLocally(Interval interval, BasicBlock<?> defBlock) {
+        double ratio = LinearScan.Options.LIROptLSRALocalSpillFrequencyRatio.getValue(allocator.getOptions());
+        if (ratio > 0) {
+            double spillFrequency = 0;
+            for (Interval splitChild : interval.getSplitChildren()) {
+                if (LIRValueUtil.isStackSlotValue(splitChild.location())) {
+                    spillFrequency += allocator.blockForId(splitChild.from()).getRelativeFrequency();
+                }
+            }
+            if (spillFrequency > 0 && spillFrequency < ratio * defBlock.getRelativeFrequency()) {
+                debug.log(DebugContext.VERBOSE_LEVEL, "Keep spill stores local: %f against %f at the definition", spillFrequency, defBlock.getRelativeFrequency());
+                interval.setSpillState(SpillState.NoOptimization);
+                return;
+            }
+        }
+        interval.setSpillState(SpillState.StoreAtDefinition);
     }
 
     private static BasicBlock<?> moveSpillOutOfLoop(BasicBlock<?> defBlock, BasicBlock<?> spillBlock) {

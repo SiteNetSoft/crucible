@@ -120,6 +120,8 @@ public class LinearScan {
         public static final OptionKey<Boolean> LIROptLSRAOptimizeSpillPosition = new NestedBooleanOptionKey(LIRPhase.Options.LIROptimization, true);
         @Option(help = "Maximum number of interval splits created to keep pressure spills off unrelated fast paths. Non-positive values disable this optimization.", type = OptionType.Debug)
         public static final OptionKey<Integer> LIROptLSRAMaxFastPathRecoverySplits = new OptionKey<>(100);
+        @Option(help = "Keep the stores of a spilled interval where it is spilled when those blocks together run less than this fraction as often as its definition, instead of storing at the definition. 0 never does.", type = OptionType.Debug)
+        public static final OptionKey<Double> LIROptLSRALocalSpillFrequencyRatio = new OptionKey<>(0D);
         @Option(help = "Maximum number of LIR blocks in a compilation eligible for fast-path spill recovery. Non-positive values disable this optimization.", type = OptionType.Debug)
         public static final OptionKey<Integer> LIROptLSRAMaxBlocksForFastPathRecovery = new OptionKey<>(400);
         @Option(help = "Use binary search if interval is longer than this limit", type = OptionType.Debug)
