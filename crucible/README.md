@@ -272,10 +272,14 @@ promotes, so the next complete collection comes a few young collections later an
 Checkstyle over java.base keeps up to 390 MB alive and, from the profile-guided binary, collects
 completely 59 times in 19.3 s, each when the old generation holds about 1.15 times what the last one
 kept; Oracle's binary collects 29 times in 4.9 s, at about twice. `-XX:SerialGCGrowingOldFreeRatio=<n>`
-leaves n percent of the old generation free after a complete collection that allocation asked for and
-that kept more than half of it (not after `System.gc()`). At 50, Checkstyle collects completely 14
-times in 2.5 s and runs in 61.7 s against Oracle's 60.6 s, from 74.6 s, and peaks at 920 to 970 MB
-against 790 to 830; at 30, 63.3 s in 820 to 890 MB. Elsewhere it changes little, since the complete
+leaves n percent of the old generation free after a complete collection that allocation asked for (not
+`System.gc()`), that kept more than half of it, and that paused for more than a fifth of the time since
+the complete collection before. At 50, Checkstyle collects completely 14 to 22 times in 2.5 to 4.5 s
+and runs in 61.7 to 62.1 s against Oracle's 60.6 to 62.2 s, from 73.7 to 74.6 s, on eight processors
+and on one, and peaks at 920 to 970 MB against 790 to 830; at 30, 63.3 s in 820 to 890 MB. It is
+not the default because of reactors: the option acts on two or three of its complete collections, at
+phase changes, and the ones after them then fall elsewhere in an iteration, which over eight rounds in
+either order made it 4 to 7% slower, and in a single run faster. Elsewhere it changes little, since the complete
 collections of most programs are explicit or reclaim most of the old generation (2026-11-04): the
 fourteen Renaissance benchmarks come to 0.827, 0.831 and 0.834 of Oracle's time at 0, 30 and 50, three
 rounds, the same complete collections on eleven and peaks within 1%; google-java-format runs 3.02 s at
