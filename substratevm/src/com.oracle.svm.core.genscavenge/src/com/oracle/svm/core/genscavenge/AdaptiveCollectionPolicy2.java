@@ -91,8 +91,18 @@ class AdaptiveCollectionPolicy2 extends AdaptiveCollectionPolicy2Base {
     private UnsignedWord oldGrowthFloor = Word.unsigned(OLD_GROWTH_MIN_BYTES);
     /** Whether the collection under way was asked for by the growth rule. */
     private boolean oldGrowthCollectionRequested = false;
-    /** Whether the last complete collection, asked for by allocation, kept more than half of the old generation. */
+    /**
+     * Whether the last complete collection, asked for by allocation, kept more than half of the old
+     * generation and paused for more than a {@link #GROWING_OLD_RUN_TO_PAUSE_RATIO}th of the time
+     * since the one before; see {@link SerialGCOptions#SerialGCGrowingOldFreeRatio}.
+     */
     private boolean completeCollectionKeptMost = false;
+    /**
+     * Checkstyle's complete collections take a quarter to two thirds of the time between them;
+     * reactors' and mnemonics', where room gains nothing, a twentieth or less, with one exception at
+     * a phase change.
+     */
+    private static final long GROWING_OLD_RUN_TO_PAUSE_RATIO = 5;
 
     /**
      * To facilitate faster growth at start up, supplement the normal growth percentage for the
@@ -545,12 +555,19 @@ class AdaptiveCollectionPolicy2 extends AdaptiveCollectionPolicy2Base {
             majorCollectionEnd();
             UnsignedWord oldUsed = UnsignedUtils.max(acc.getOldGenerationBeforeChunkBytes(), acc.getOldGenerationAfterChunkBytes());
             sampleOldGenUsedBytes(oldUsed);
-            /* An explicit collection keeps much because the program is between phases, not because its live data grows. */
-            completeCollectionKeptMost = cause == GenScavengeGCCause.OnAllocation && oldLive.multiply(2).aboveThan(acc.getOldGenerationBeforeChunkBytes());
+            long endNanos = System.nanoTime();
+            long pauseNanos = majorTimer.totalNanos();
+            /*
+             * An explicit collection keeps much because the program is between phases, not because
+             * its live data grows; and a collection that took little of the time since the last one
+             * costs too little for room to pay.
+             */
+            completeCollectionKeptMost = cause == GenScavengeGCCause.OnAllocation && oldLive.multiply(2).aboveThan(acc.getOldGenerationBeforeChunkBytes()) &&
+                            pauseNanos * GROWING_OLD_RUN_TO_PAUSE_RATIO > endNanos - lastCompleteCollectionEndNanos;
             resizeAfterFullGC(oldLive);
             oldLiveAfterLastCompleteCollection = oldLive;
-            lastCompleteCollectionEndNanos = System.nanoTime();
-            lastCompleteCollectionPauseNanos = majorTimer.totalNanos();
+            lastCompleteCollectionEndNanos = endNanos;
+            lastCompleteCollectionPauseNanos = pauseNanos;
             if (oldGrowthCollectionRequested) {
                 /* The rule took growth for garbage: if less than half of the old generation went, ask later next time. */
                 UnsignedWord oldBefore = acc.getOldGenerationBeforeChunkBytes();
