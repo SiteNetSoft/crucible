@@ -192,6 +192,11 @@ For a short batch program that allocates a lot, try `-Xms192m`. `-Xmn` sets only
 Without a profile CrucibleVM's binary peaks at 159 MB against Oracle's 190.
 The tool ships no native-image metadata; it comes from a run under the tracing agent.
 
+Checkstyle 14.4.0 with its Google configuration checks the 946 sources of java.base's `java.util`, `java.lang`, and `java.time` in 72 to 77 s from CrucibleVM's profile-guided binary against 60 to 64 s from Oracle's, 24% behind, and in 107 to 112 s against 88 to 90 s without a profile (medians of three to five, 2026-11-04, every binary giving the JVM's 223,934 lines; the JVM takes 59 to 60 s in 2.0 to 2.2 GB).
+The gap is the collector: CrucibleVM's binary spends 19 to 24 s in complete collections where Oracle's spends 5 to 6, because the old generation is given little room above what each complete collection keeps (see the collector section).
+With `-XX:SerialGCGrowingOldFreeRatio=50` the profile-guided binary takes 61.5 to 61.9 s and the one without a profile 90.0 to 90.4 s, in 920 to 1,140 MB against Oracle's 790 to 1,100.
+Both binaries peak at 790 to 940 MB without it. The binaries are trained on java.desktop's sources.
+
 The Helidon SE 4.5.6 quickstart, a JSON greeting service built with Helidon's own native build, answers 142,800 requests a second on `/greet/Joe` from CrucibleVM's profile-guided binary, against 97,100 from Oracle's binary without a profile, 106,700 from CrucibleVM's without one, and 129,500 from the JVM (three rounds of 30 s, 100 connections, the service on four processors and the load on four others, 2026-11-01).
 CrucibleVM's binaries peak at 88 and 95 MB against Oracle's 114 to 121.
 Oracle's profile-guided binary could not be built: its builder crashed in both attempts while building the instrumented image (the HotSpot running the builder fails in JFR's class retransformation).
@@ -260,6 +265,23 @@ about 165 and 203 MB and not 195 and 253. mnemonics runs in one of two modes, ab
 in either setting; the mode goes with the eden size the policy chooses, and a comparison of few runs can
 show a 10% difference that is only which mode each run landed in.
 `-XX:SerialGCOldGrowthFactor=<n>` sets the multiple at run time, and 0 waits for the capacity as before.
+
+A program whose live data grows for its whole run meets the other end of the policy. After a complete
+collection the old generation's capacity is what the collection kept plus what one young collection
+promotes, so the next complete collection comes a few young collections later and keeps most again.
+Checkstyle over java.base keeps up to 390 MB alive and, from the profile-guided binary, collects
+completely 59 times in 19.3 s, each when the old generation holds about 1.15 times what the last one
+kept; Oracle's binary collects 29 times in 4.9 s, at about twice. `-XX:SerialGCGrowingOldFreeRatio=<n>`
+leaves n percent of the old generation free after a complete collection that allocation asked for and
+that kept more than half of it (not after `System.gc()`). At 50, Checkstyle collects completely 14
+times in 2.5 s and runs in 61.7 s against Oracle's 60.6 s, from 74.6 s, and peaks at 920 to 970 MB
+against 790 to 830; at 30, 63.3 s in 820 to 890 MB. Elsewhere it changes little, since the complete
+collections of most programs are explicit or reclaim most of the old generation (2026-11-04): the
+fourteen Renaissance benchmarks come to 0.827, 0.831 and 0.834 of Oracle's time at 0, 30 and 50, three
+rounds, the same complete collections on eleven and peaks within 1%; google-java-format runs 3.02 s at
+50 against 3.09, in the same memory; Closure Compiler is unchanged; and the Quarkus and Spring services
+answer as many requests (Spring 5,770 to 5,780 a second at 50 against 5,760 to 5,790) in memory within
+5 MB, with and without `-Xms512m`. It is off by default.
 
 The collector scans the young generation on several threads (build with `-H:-ParallelYoungCollection` to keep it on one), and `-XX:ParallelYoungCollectionThreads=<n>` sets how many at run time, the thread that runs the collection included (the default is the processors the program may use, which in a container is its limit, up to 9; with one processor, collections stay serial).
 Programs that spend much of their time in young collections on several threads of their own gain the most: on eight processors, with a profile, akka-uct runs 15% faster than on one thread and peaks at 1.2 GB and not 1.9, scala-stm-bench7 and reactors 12% faster, and scrabble 7%.
