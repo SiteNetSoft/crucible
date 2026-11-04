@@ -91,6 +91,8 @@ class AdaptiveCollectionPolicy2 extends AdaptiveCollectionPolicy2Base {
     private UnsignedWord oldGrowthFloor = Word.unsigned(OLD_GROWTH_MIN_BYTES);
     /** Whether the collection under way was asked for by the growth rule. */
     private boolean oldGrowthCollectionRequested = false;
+    /** Whether the last complete collection, asked for by allocation, kept more than half of the old generation. */
+    private boolean completeCollectionKeptMost = false;
 
     /**
      * To facilitate faster growth at start up, supplement the normal growth percentage for the
@@ -543,6 +545,8 @@ class AdaptiveCollectionPolicy2 extends AdaptiveCollectionPolicy2Base {
             majorCollectionEnd();
             UnsignedWord oldUsed = UnsignedUtils.max(acc.getOldGenerationBeforeChunkBytes(), acc.getOldGenerationAfterChunkBytes());
             sampleOldGenUsedBytes(oldUsed);
+            /* An explicit collection keeps much because the program is between phases, not because its live data grows. */
+            completeCollectionKeptMost = cause == GenScavengeGCCause.OnAllocation && oldLive.multiply(2).aboveThan(acc.getOldGenerationBeforeChunkBytes());
             resizeAfterFullGC(oldLive);
             oldLiveAfterLastCompleteCollection = oldLive;
             lastCompleteCollectionEndNanos = System.nanoTime();
@@ -653,6 +657,16 @@ class AdaptiveCollectionPolicy2 extends AdaptiveCollectionPolicy2Base {
         if (minHeapFreeRatio != 0) {
             UnsignedWord minFree = calculateFreeFromFreeRatioFlag(oldGenLiveSize, minHeapFreeRatio);
             freeSize = UnsignedUtils.max(freeSize, minFree);
+        }
+
+        /*
+         * When the last complete collection kept most of the old generation, the largest size seen
+         * is about what it kept, and the room above is a promotion's worth: each further complete
+         * collection would follow a few young collections later and keep most again.
+         */
+        int growingFreeRatio = SerialGCOptions.SerialGCGrowingOldFreeRatio.getValue();
+        if (completeCollectionKeptMost && growingFreeRatio > 0 && growingFreeRatio < 100) {
+            freeSize = UnsignedUtils.max(freeSize, calculateFreeFromFreeRatioFlag(oldGenLiveSize, growingFreeRatio));
         }
 
         int maxHeapFreeRatio = MAX_HEAP_FREE_RATIO; // (avoids ecj warnings)
