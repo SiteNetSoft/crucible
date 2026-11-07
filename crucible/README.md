@@ -196,6 +196,7 @@ Checkstyle 14.4.0 with its Google configuration checks the 946 sources of java.b
 The gap is the collector: CrucibleVM's binary spends 19 to 24 s in complete collections where Oracle's spends 5 to 6, because the old generation is given little room above what each complete collection keeps (see the collector section).
 With `-XX:SerialGCGrowingOldFreeRatio=50` the profile-guided binary takes 61.5 to 61.9 s and the one without a profile 90.0 to 90.4 s, in 920 to 1,140 MB against Oracle's 790 to 1,100.
 Both binaries peak at 790 to 940 MB without it. The binaries are trained on java.desktop's sources.
+With Sun's configuration, a different set of checks (each binary built and trained with it), CrucibleVM's profile-guided binary takes 28.5 to 29.1 s against Oracle's 22.1 to 22.8 s, and 37.1 to 38.7 s against 27.1 to 30.0 s without a profile; with `-XX:SerialGCGrowingOldFreeRatio=50` it takes 21.5 to 21.8 s, 4% ahead, and 26.8 to 27.7 s without a profile, 5% ahead, peaking at 800 to 930 MB against Oracle's 760 to 830 (five rounds, 2026-11-07; the JVM takes 18.8 to 18.9 s).
 
 The Helidon SE 4.5.6 quickstart, a JSON greeting service built with Helidon's own native build, answers 142,800 requests a second on `/greet/Joe` from CrucibleVM's profile-guided binary, against 97,100 from Oracle's binary without a profile, 106,700 from CrucibleVM's without one, and 129,500 from the JVM (three rounds of 30 s, 100 connections, the service on four processors and the load on four others, 2026-11-01).
 CrucibleVM's binaries peak at 88 and 95 MB against Oracle's 114 to 121.
