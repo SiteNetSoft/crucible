@@ -78,7 +78,7 @@ public final class SerialGCOptions {
     public static final RuntimeOptionKey<Integer> SerialGCOldGrowthFactor = new RuntimeOptionKey<>(2, SerialGCOptions::validateSerialRuntimeOption);
 
     @Option(help = "Percentage of the old generation left free after a complete collection that allocation asked for (not System.gc()), that kept more than half of it, " +
-                    "and that paused for more than a fifth of the time since the complete collection before. " +
+                    "and that paused for more than a fifth of the time since the complete collection before, when the one before met the same. " +
                     "The capacity is otherwise what was kept plus a promotion's worth, so a program whose live data grows collects completely every few young collections. " +
                     "0 leaves the capacity to the policy. Serial GC with collection policy 'Adaptive2' only.", type = OptionType.User)//
     public static final RuntimeOptionKey<Integer> SerialGCGrowingOldFreeRatio = new RuntimeOptionKey<>(0, SerialGCOptions::validateSerialRuntimeOption);

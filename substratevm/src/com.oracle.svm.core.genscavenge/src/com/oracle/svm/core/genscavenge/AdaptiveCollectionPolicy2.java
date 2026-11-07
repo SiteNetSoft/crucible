@@ -92,11 +92,13 @@ class AdaptiveCollectionPolicy2 extends AdaptiveCollectionPolicy2Base {
     /** Whether the collection under way was asked for by the growth rule. */
     private boolean oldGrowthCollectionRequested = false;
     /**
-     * Whether the last complete collection, asked for by allocation, kept more than half of the old
-     * generation and paused for more than a {@link #GROWING_OLD_RUN_TO_PAUSE_RATIO}th of the time
-     * since the one before; see {@link SerialGCOptions#SerialGCGrowingOldFreeRatio}.
+     * Whether the last two complete collections, asked for by allocation, each kept more than half
+     * of the old generation and paused for more than a {@link #GROWING_OLD_RUN_TO_PAUSE_RATIO}th of
+     * the time since the one before; see {@link SerialGCOptions#SerialGCGrowingOldFreeRatio}.
      */
     private boolean completeCollectionKeptMost = false;
+    /** Whether the last complete collection alone met that condition. */
+    private boolean lastCompleteCollectionCrowded = false;
     /**
      * Checkstyle's complete collections take a quarter to two thirds of the time between them;
      * reactors' and mnemonics', where room gains nothing, a twentieth or less, with one exception at
@@ -560,10 +562,13 @@ class AdaptiveCollectionPolicy2 extends AdaptiveCollectionPolicy2Base {
             /*
              * An explicit collection keeps much because the program is between phases, not because
              * its live data grows; and a collection that took little of the time since the last one
-             * costs too little for room to pay.
+             * costs too little for room to pay. One such collection can be a phase change, as in
+             * reactors; live data that grows gives one after another.
              */
-            completeCollectionKeptMost = cause == GenScavengeGCCause.OnAllocation && oldLive.multiply(2).aboveThan(acc.getOldGenerationBeforeChunkBytes()) &&
+            boolean crowded = cause == GenScavengeGCCause.OnAllocation && oldLive.multiply(2).aboveThan(acc.getOldGenerationBeforeChunkBytes()) &&
                             pauseNanos * GROWING_OLD_RUN_TO_PAUSE_RATIO > endNanos - lastCompleteCollectionEndNanos;
+            completeCollectionKeptMost = crowded && lastCompleteCollectionCrowded;
+            lastCompleteCollectionCrowded = crowded;
             resizeAfterFullGC(oldLive);
             oldLiveAfterLastCompleteCollection = oldLive;
             lastCompleteCollectionEndNanos = endNanos;
