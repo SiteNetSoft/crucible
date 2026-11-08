@@ -283,7 +283,8 @@ reactors looked 4 to 7% slower with it, but any argument costs reactors that muc
 (2026-11-07). Measured against the option at 0, it is level. Elsewhere it changes little, since the complete
 collections of most programs are explicit or reclaim most of the old generation (2026-11-04): the
 fourteen Renaissance benchmarks come to 0.827, 0.831 and 0.834 of Oracle's time at 0, 30 and 50, three
-rounds, the same complete collections on eleven and peaks within 1%; google-java-format runs 3.02 s at
+rounds, the same complete collections on eleven and peaks within 1%, and against the option at 0, 0.838 at 50
+and 0.834 at 0 (2026-11-07, four rounds), akka-uct peaking at 1,314 MB against 1,149; google-java-format runs 3.02 s at
 50 against 3.09, in the same memory; Closure Compiler is unchanged; and the Quarkus and Spring services
 answer as many requests (Spring 5,770 to 5,780 a second at 50 against 5,760 to 5,790) in memory within
 5 MB, with and without `-Xms512m`. It is off by default.
