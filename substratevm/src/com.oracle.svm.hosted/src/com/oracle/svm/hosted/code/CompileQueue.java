@@ -1311,9 +1311,7 @@ public class CompileQueue {
     protected OptionValues getCustomizedOptions(@SuppressWarnings("unused") HostedMethod method, DebugContext debug) {
         OptionValues customizedOptions = debug.getOptions();
         if (omitPriorityInliningTuning()) {
-            if (PriorityInliningPhase.Options.BaseTargetSpending.hasBeenSet(customizedOptions)) {
-                return customizedOptions;
-            }
+            EconomicMap<OptionKey<?>, Object> o3Values = OptionValues.newOptionMap();
             /*
              * The bar for inlining a call rises by one step for every BaseTargetSpending nodes a
              * compilation has already inlined. At O3 with 180 instead of upstream's 120, the
@@ -1321,7 +1319,19 @@ public class CompileQueue {
              * sessions (philosophers and mnemonics 3.6 to 7%), in 0.2 to 0.6% more code; 240 is no
              * better. With a profile twelve of the fourteen images stay the same to the byte.
              */
-            return new OptionValues(customizedOptions, PriorityInliningPhase.Options.BaseTargetSpending, 180);
+            if (!PriorityInliningPhase.Options.BaseTargetSpending.hasBeenSet(customizedOptions)) {
+                o3Values.put(PriorityInliningPhase.Options.BaseTargetSpending, 180);
+            }
+            /*
+             * A compilation whose explored graph is more than twice what it has inlined pays a
+             * penalty on every further expansion, as a stream pipeline does once its machinery folds
+             * away. At O3 with 0.01 instead of upstream's 0.02, the fourteen Renaissance benchmarks
+             * run 1% faster without a profile in two sessions (mnemonics 9%), in images 1.5% larger.
+             */
+            if (!PriorityInliningPhase.Options.SmallRootIrPenaltyCoefficient.hasBeenSet(customizedOptions)) {
+                o3Values.put(PriorityInliningPhase.Options.SmallRootIrPenaltyCoefficient, 0.01);
+            }
+            return o3Values.isEmpty() ? customizedOptions : new OptionValues(customizedOptions, o3Values);
         }
 
         /*
