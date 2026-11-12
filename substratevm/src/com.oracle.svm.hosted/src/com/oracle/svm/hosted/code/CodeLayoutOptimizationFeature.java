@@ -28,8 +28,13 @@ package com.oracle.svm.hosted.code;
 import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.option.HostedOptionKey;
+
+import jdk.graal.compiler.options.Option;
+import jdk.graal.compiler.options.OptionType;
 
 @AutomaticallyRegisteredFeature
 public class CodeLayoutOptimizationFeature implements InternalFeature {
@@ -41,11 +46,22 @@ public class CodeLayoutOptimizationFeature implements InternalFeature {
         }
     }
 
+    public static class Options {
+        @Option(help = "How the image's code is laid out: 'name' sorts the methods by name, 'callgraph' lets each method's callees follow it, depth first, " +
+                        "so that callers and callees share instruction-cache lines. The LLVM backend lays the code out as compiled.", type = OptionType.Expert)//
+        public static final HostedOptionKey<String> CodeLayout = new HostedOptionKey<>("name");
+    }
+
     protected CodeSectionLayouter createCodeSectionLayoutOptimizer() {
         if (SubstrateOptions.useLLVMBackend()) {
             return new DefaultCodeSectionLayouter();
-        } else {
+        }
+        String layout = Options.CodeLayout.getValue();
+        if (layout.equals("callgraph")) {
+            return new CallGraphCodeSectionLayouter();
+        } else if (layout.equals("name")) {
             return new SortByMethodNameCodeSectionLayouter();
         }
+        throw UserError.abort("Unknown code layout '%s': use 'name' or 'callgraph'.", layout);
     }
 }
