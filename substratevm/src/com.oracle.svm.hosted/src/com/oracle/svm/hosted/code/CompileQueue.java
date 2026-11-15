@@ -1336,22 +1336,32 @@ public class CompileQueue {
              * The O3 typical graph size. With upstream's 450 the default level is 1.78 of Oracle's
              * time on scala-kmeans and 1.13 on mnemonics; with 3250 it is 0.93 and 1.01, for an
              * image 16% larger than Oracle's default and a build 30% longer than upstream's. Sizes
-             * between the two are worse than either; the O3 expansion inertia (550/14) is slower
-             * than the 800/40 kept below.
+             * between the two are worse than either.
              */
             extraOptions.put(PriorityInliningPhase.Options.TypicalGraphSize, 3250);
         }
 
         if (!PriorityInliningPhase.Options.TypicalGraphSizeInvokeBonus.hasBeenSet(customizedOptions)) {
+            /*
+             * Kept at the reduced value: the O3 bonus of 70 makes scala-kmeans 17% and par-mnemonics
+             * 8% slower at this level.
+             */
             extraOptions.put(PriorityInliningPhase.Options.TypicalGraphSizeInvokeBonus, 100);
         }
 
-        if (!PriorityInliningPhase.Options.ExpansionInertiaBaseValue.hasBeenSet(customizedOptions)) {
-            extraOptions.put(PriorityInliningPhase.Options.ExpansionInertiaBaseValue, 800);
-        }
+        /*
+         * The O3 expansion inertia. Of everything this level gives up against O3 (the loop unrolling
+         * and vectorization phases, the inliner's escape analyses, the peeling iterations, the
+         * inertia and the invoke bonus) the inertia alone is the whole difference in speed: with the
+         * reduced 800/40 the fourteen Renaissance benchmarks run at 0.947 of Oracle GraalVM's default
+         * binary's time, with 550/14 at 0.924, future-genetic 10% faster, scrabble 6%, nothing more
+         * than 1.5% slower, for images 14% larger. A middle value (650/25) is a cliff rather than a
+         * dial: scala-kmeans runs 50% slower with it. The upstream defaults apply when nothing sets
+         * the options here.
+         */
 
-        if (!PriorityInliningPhase.Options.ExpansionInertiaInvokeBonus.hasBeenSet(customizedOptions)) {
-            extraOptions.put(PriorityInliningPhase.Options.ExpansionInertiaInvokeBonus, 40);
+        if (!PriorityInliningPhase.Options.MaxPriorityInliningPeelingIterations.hasBeenSet(customizedOptions)) {
+            extraOptions.put(PriorityInliningPhase.Options.MaxPriorityInliningPeelingIterations, 1);
         }
 
         if (!PriorityInliningPhase.Options.MaxPriorityInliningPeelingIterations.hasBeenSet(customizedOptions)) {
