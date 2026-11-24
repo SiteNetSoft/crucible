@@ -75,7 +75,7 @@ The script takes these options:
 - `--level LEVEL`: the optimization level of the builds, 3 by default.
 
 If the sampling run takes fewer than 500 samples, the script builds from the counted profile alone and says so.
-A sample is taken every 10 to 20 milliseconds of running, so give it a workload of at least several seconds.
+A sample is taken every millisecond of running, so a workload of a second or two gives the stacks.
 
 ### Building a Service
 

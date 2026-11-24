@@ -126,7 +126,18 @@ if [ "$SAMPLES" = 1 ]; then
 
     step "4/6 running the workload on it"
     rm -f "$WD/run.jfr"
-    workload "$WD/$NAME-sampling" "-XX:StartFlightRecording=filename=$WD/run.jfr"
+    # JFR takes a sample every 20 ms with its default settings and every 10 ms with the profile settings, a few hundred from a run of
+    # seconds. The image takes a settings file, so the JDK's default settings are copied with a period of one millisecond for the
+    # sampler, which costs the run under one percent.
+    SETTINGS="settings=profile"
+    for d in "${CRUCIBLE_HOME:-}" "${JAVA_HOME:-}"; do
+        if [ -n "$d" ] && [ -f "$d/lib/jfr/default.jfc" ]; then
+            awk '/name="jdk.ExecutionSample"/ { f = 1 } f && /name="period"/ { sub(/>[^<]*<\/setting>/, ">1 ms</setting>"); f = 0 } { print }' "$d/lib/jfr/default.jfc" > "$WD/sampling.jfc"
+            SETTINGS="settings=$WD/sampling.jfc"
+            break
+        fi
+    done
+    workload "$WD/$NAME-sampling" "-XX:StartFlightRecording=filename=$WD/run.jfr,$SETTINGS"
     [ -s "$WD/run.jfr" ] || { echo "pgo.sh: no recording was written; the workload must let the image exit normally" >&2; exit 1; }
 
     step "5/6 adding the sampled stacks to the profile"
@@ -138,7 +149,7 @@ if [ "$SAMPLES" = 1 ]; then
     if [ "$(echo "$SAMPLED" | grep -oE '^[0-9]+' | head -1)" -ge "$MIN_SAMPLES" ]; then
         PROFILE="$WD/profile-with-stacks.json"
     else
-        echo "pgo.sh: fewer than $MIN_SAMPLES samples, so the image is built from the counts alone; a longer workload (a sample is taken every 10 to 20 ms of running) would give the stacks" >&2
+        echo "pgo.sh: fewer than $MIN_SAMPLES samples, so the image is built from the counts alone; a longer workload (a sample is taken every millisecond of running) would give the stacks" >&2
     fi
 fi
 
