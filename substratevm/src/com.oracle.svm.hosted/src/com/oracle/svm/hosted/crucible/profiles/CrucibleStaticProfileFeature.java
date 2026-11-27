@@ -55,6 +55,12 @@ public final class CrucibleStaticProfileFeature implements InternalFeature {
                         !SubstrateOptions.useEconomyCompilerConfig() && CrucibleBranchModel.isAvailable();
     }
 
+    /** Whether this build takes the sides of branches that go straight to a throw to be rare. */
+    static boolean throwPathsEnabled() {
+        return CrucibleOptions.CrucibleThrowPaths.getValue() && CrucibleOptions.CrucibleProfile.getValue().isEmpty() && !CrucibleOptions.CrucibleInstrument.getValue() &&
+                        !SubstrateOptions.useEconomyCompilerConfig();
+    }
+
     /** The profile of the class library that comes with the builder, next to this class. */
     private static final String LIBRARY_PROFILE = "library-profile.json.gz";
 
@@ -67,7 +73,8 @@ public final class CrucibleStaticProfileFeature implements InternalFeature {
 
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
-        return (CrucibleOptions.CrucibleStaticProfile.getValue() || CrucibleOptions.CrucibleLibraryProfile.getValue() || !CrucibleOptions.CrucibleAdoptedProfile.getValue().isEmpty()) &&
+        return (CrucibleOptions.CrucibleStaticProfile.getValue() || CrucibleOptions.CrucibleLibraryProfile.getValue() || !CrucibleOptions.CrucibleAdoptedProfile.getValue().isEmpty() ||
+                        CrucibleOptions.CrucibleThrowPaths.getValue()) &&
                         CrucibleOptions.CrucibleProfile.getValue().isEmpty() &&
                         !CrucibleOptions.CrucibleInstrument.getValue();
     }
@@ -104,7 +111,7 @@ public final class CrucibleStaticProfileFeature implements InternalFeature {
         if (CrucibleOptions.CrucibleStaticProfile.getValue() && !CrucibleBranchModel.isAvailable()) {
             LogUtils.warning("-H:+CrucibleStaticProfile has no model for the branch features of this build; branches keep their static estimates.");
         }
-        if (adopted != null || isEnabled()) {
+        if (adopted != null || isEnabled() || throwPathsEnabled()) {
             /* The first hosted configuration registered wins; this one puts the policies in the queue. */
             HostedConfiguration.setInstanceIfEmpty(new CrucibleHostedConfiguration());
         }
@@ -115,6 +122,9 @@ public final class CrucibleStaticProfileFeature implements InternalFeature {
         if (adopted != null) {
             System.out.println("Crucible: " + CrucibleAdoptedProfilePolicy.ADOPTED.get() + " branches of the class library given the probabilities recorded for them in other programs; " +
                             CrucibleAdoptedProfilePolicy.LOOP_EXITS_LEFT.get() + " that leave a loop left as they were.");
+        }
+        if (throwPathsEnabled()) {
+            System.out.println("Crucible: " + CrucibleThrowPathPolicy.GIVEN.get() + " branches with a side that throws or makes an exception taken to rarely take it.");
         }
         if (isEnabled()) {
             System.out.println("Crucible: " + CrucibleStaticProfilePolicy.PREDICTED.get() + " branch probabilities predicted, " + CrucibleStaticProfilePolicy.LEFT_ALONE.get() +

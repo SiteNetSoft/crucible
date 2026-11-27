@@ -94,15 +94,18 @@ public final class CrucibleHostedConfiguration extends HostedConfiguration {
                         ? List.of(new CrucibleProbePolicy(hostedUniverse))
                         : Collections.emptyList();
         CrucibleProfilesLookup library = CrucibleStaticProfileFeature.adoptedLibraryProfile();
-        if (library != null || CrucibleStaticProfileFeature.isEnabled()) {
+        if (library != null || CrucibleStaticProfileFeature.isEnabled() || CrucibleStaticProfileFeature.throwPathsEnabled()) {
             /*
              * Without a recording, each graph gets what there is as it leaves parsing: first what was
              * recorded for the library's branches in other programs, then, for the branches that
-             * leaves unknown, what the model predicts.
+             * leaves unknown, the sides that go straight to a throw, then what the model predicts.
              */
             List<CompileQueue.Policy> withoutRecording = new ArrayList<>();
             if (library != null) {
                 withoutRecording.add(new CrucibleAdoptedProfilePolicy(hostedUniverse, library));
+            }
+            if (CrucibleStaticProfileFeature.throwPathsEnabled()) {
+                withoutRecording.add(new CrucibleThrowPathPolicy(hostedUniverse));
             }
             if (CrucibleStaticProfileFeature.isEnabled()) {
                 withoutRecording.add(new CrucibleStaticProfilePolicy(hostedUniverse));
