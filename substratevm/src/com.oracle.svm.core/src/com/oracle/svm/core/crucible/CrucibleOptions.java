@@ -305,6 +305,9 @@ public final class CrucibleOptions {
     @Option(help = "Without a profile, give branches the probabilities a model trained on recorded runs of other programs predicts for them.", type = OptionType.Expert)//
     public static final HostedOptionKey<Boolean> CrucibleStaticProfile = new HostedOptionKey<>(false);
 
+    @Option(help = "Remove a class initialization check that another check of the same class already made on every path to it, after inlining and again before the checks are lowered.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Boolean> CrucibleDominatedClassInitChecks = new HostedOptionKey<>(false);
+
     @Option(help = "Without a profile, take the side of a branch that goes straight to a throw, or makes an exception on its way, to be rarely taken, as the compiler already does for the exceptions it inserts itself. " +
                     "On by default; -H:-CrucibleThrowPaths leaves such branches to the compiler's estimates.", type = OptionType.User)//
     public static final HostedOptionKey<Boolean> CrucibleThrowPaths = new HostedOptionKey<>(true);
