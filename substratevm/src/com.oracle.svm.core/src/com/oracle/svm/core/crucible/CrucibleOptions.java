@@ -305,16 +305,17 @@ public final class CrucibleOptions {
     @Option(help = "Without a profile, give branches the probabilities a model trained on recorded runs of other programs predicts for them.", type = OptionType.Expert)//
     public static final HostedOptionKey<Boolean> CrucibleStaticProfile = new HostedOptionKey<>(false);
 
-    @Option(help = "Without a profile, take the side of a branch that goes straight to a throw, or makes an exception on its way, to be rarely taken, as the compiler already does for the exceptions it inserts itself.", type = OptionType.Expert)//
-    public static final HostedOptionKey<Boolean> CrucibleThrowPaths = new HostedOptionKey<>(false);
+    @Option(help = "Without a profile, take the side of a branch that goes straight to a throw, or makes an exception on its way, to be rarely taken, as the compiler already does for the exceptions it inserts itself. " +
+                    "On by default; -H:-CrucibleThrowPaths leaves such branches to the compiler's estimates.", type = OptionType.User)//
+    public static final HostedOptionKey<Boolean> CrucibleThrowPaths = new HostedOptionKey<>(true);
 
-    @Option(help = "With -H:+CrucibleThrowPaths, the probability given to the side of a branch that goes straight to a throw.", type = OptionType.Expert)//
+    @Option(help = "With CrucibleThrowPaths on, the probability given to the side of a branch that goes straight to a throw.", type = OptionType.Expert)//
     public static final HostedOptionKey<Double> CrucibleThrowPathProbability = new HostedOptionKey<>(1e-4);
 
-    @Option(help = "With -H:+CrucibleThrowPaths, give a branch that leaves a loop to throw its probability too. Off, such a loop keeps the number of iterations the compiler assumes for it.", type = OptionType.Expert)//
+    @Option(help = "With CrucibleThrowPaths on, give a branch that leaves a loop to throw its probability too. Off, such a loop keeps the number of iterations the compiler assumes for it.", type = OptionType.Expert)//
     public static final HostedOptionKey<Boolean> CrucibleThrowPathsLoopExits = new HostedOptionKey<>(true);
 
-    @Option(help = "With -H:+CrucibleThrowPaths, print the branches of the methods whose qualified name contains this text, with what the policy decides for each.", type = OptionType.Debug)//
+    @Option(help = "With CrucibleThrowPaths on, print the branches of the methods whose qualified name contains this text, with what the policy decides for each.", type = OptionType.Debug)//
     public static final HostedOptionKey<String> CrucibleThrowPathsTrace = new HostedOptionKey<>("");
 
     @Option(help = "Without a profile, give the branches of the class library the probabilities recorded for them in other programs, from the profile of the library that comes with the builder. " +

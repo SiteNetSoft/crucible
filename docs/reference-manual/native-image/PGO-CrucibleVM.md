@@ -162,6 +162,10 @@ Without a profile, the build gives the branches of the Java class library the pr
 The recorded probabilities come with the builder, so you do not need to provide anything.
 To leave the class library's branches to the compiler's own estimates, pass `-H:-CrucibleLibraryProfile` to `native-image`.
 
+Without a profile, the build also takes a branch that leads straight to a `throw`, or creates an exception on the way, to be rarely taken.
+The compiler then spends its inlining budget on the code that usually runs instead of on error handling.
+To leave these branches to the compiler's own estimates, pass `-H:-CrucibleThrowPaths` to `native-image`.
+
 ## Tuning Memory and Garbage Collection
 
 CrucibleVM uses the serial garbage collector of GraalVM Community Native Image, with changes that make it collect the young generation on several threads and size the heap differently.
