@@ -318,8 +318,8 @@ public final class CrucibleOptions {
     @Option(help = "With CrucibleThrowPaths on, print the branches of the methods whose qualified name contains this text, with what the policy decides for each.", type = OptionType.Debug)//
     public static final HostedOptionKey<String> CrucibleThrowPathsTrace = new HostedOptionKey<>("");
 
-    @Option(help = "Without a profile, give the branches of the class library the probabilities recorded for them in other programs, from the profile of the library that comes with the builder. " +
-                    "On by default; -H:-CrucibleLibraryProfile leaves the library's branches to the compiler's estimates.", type = OptionType.User)//
+    @Option(help = "Without a profile, give the branches of the class library, and of Netty, Vert.x, Quarkus, Jackson, JBoss and Twitter's libraries, the probabilities recorded for them in other programs, " +
+                    "from the profile that comes with the builder. On by default; -H:-CrucibleLibraryProfile leaves those branches to the compiler's estimates.", type = OptionType.User)//
     public static final HostedOptionKey<Boolean> CrucibleLibraryProfile = new HostedOptionKey<>(true) {
         @Override
         protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, Boolean oldValue, Boolean newValue) {
@@ -330,7 +330,8 @@ public final class CrucibleOptions {
         }
     };
 
-    @Option(help = "Without a profile, give the branches of the class library the probabilities recorded for them in other programs, from this file, which crucible/ml/adopt-profile.py makes.", type = OptionType.Expert)//
+    @Option(help = "Without a profile, give the branches of the class library and common frameworks the probabilities recorded for them in other programs, " +
+                    "from this file, which crucible/ml/adopt-profile.py makes, instead of the profile that comes with the builder.", type = OptionType.Expert)//
     public static final HostedOptionKey<String> CrucibleAdoptedProfile = new HostedOptionKey<>("") {
         @Override
         protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, String oldValue, String newValue) {

@@ -159,8 +159,9 @@ python3 crucible/samples/iprof-to-crucible.py default.iprof crucible-profile.jso
 ## Building Without a Profile
 
 Without a profile, the build gives the branches of the Java class library the probabilities recorded for them in other programs.
+It does the same for Netty, Vert.x, Quarkus, Jackson, JBoss, and Twitter's libraries, so a service built on Netty gets the benefit as well.
 The recorded probabilities come with the builder, so you do not need to provide anything.
-To leave the class library's branches to the compiler's own estimates, pass `-H:-CrucibleLibraryProfile` to `native-image`.
+To leave these branches to the compiler's own estimates, pass `-H:-CrucibleLibraryProfile` to `native-image`.
 
 Without a profile, the build also takes a branch that leads straight to a `throw`, or creates an exception on the way, to be rarely taken.
 The compiler then spends its inlining budget on the code that usually runs instead of on error handling.
