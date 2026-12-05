@@ -120,7 +120,7 @@ public final class CrucibleStaticProfileFeature implements InternalFeature {
     @Override
     public void afterCompilation(AfterCompilationAccess access) {
         if (adopted != null) {
-            System.out.println("Crucible: " + CrucibleAdoptedProfilePolicy.ADOPTED.get() + " branches of the class library given the probabilities recorded for them in other programs; " +
+            System.out.println("Crucible: " + CrucibleAdoptedProfilePolicy.ADOPTED.get() + " branches of the class library and common frameworks given the probabilities recorded for them in other programs; " +
                             CrucibleAdoptedProfilePolicy.LOOP_EXITS_LEFT.get() + " that leave a loop left as they were.");
         }
         if (throwPathsEnabled()) {
