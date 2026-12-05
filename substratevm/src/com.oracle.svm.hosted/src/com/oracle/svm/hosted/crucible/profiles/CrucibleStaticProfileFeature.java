@@ -85,7 +85,9 @@ public final class CrucibleStaticProfileFeature implements InternalFeature {
         if (SubstrateOptions.useEconomyCompilerConfig()) {
             /* The economy configuration does nothing a branch probability could change. */
         } else if (!file.isEmpty()) {
-            try (Reader reader = Files.newBufferedReader(Path.of(file), StandardCharsets.UTF_8)) {
+            /* adopt-profile.py writes either form, so take a compressed one too. */
+            try (InputStream raw = Files.newInputStream(Path.of(file));
+                            Reader reader = new InputStreamReader(file.endsWith(".gz") ? new GZIPInputStream(raw) : raw, StandardCharsets.UTF_8)) {
                 adopted = new CrucibleProfilesLookup(CrucibleProfileParser.parse(reader));
             } catch (IOException | IllegalArgumentException e) {
                 throw UserError.abort("Cannot read the profile of the class library given by -H:CrucibleAdoptedProfile: %s: %s", file, e.getMessage());

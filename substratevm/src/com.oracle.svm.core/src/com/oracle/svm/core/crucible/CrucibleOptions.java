@@ -331,7 +331,7 @@ public final class CrucibleOptions {
     };
 
     @Option(help = "Without a profile, give the branches of the class library and common frameworks the probabilities recorded for them in other programs, " +
-                    "from this file, which crucible/ml/adopt-profile.py makes, instead of the profile that comes with the builder.", type = OptionType.Expert)//
+                    "from this file (.json, or .json.gz compressed), which crucible/ml/adopt-profile.py makes, instead of the profile that comes with the builder.", type = OptionType.Expert)//
     public static final HostedOptionKey<String> CrucibleAdoptedProfile = new HostedOptionKey<>("") {
         @Override
         protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, String oldValue, String newValue) {
