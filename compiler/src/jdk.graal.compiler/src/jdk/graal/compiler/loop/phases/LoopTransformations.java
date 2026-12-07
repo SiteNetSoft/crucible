@@ -41,6 +41,7 @@ import jdk.graal.compiler.core.common.type.IntegerStamp;
 import jdk.graal.compiler.debug.Assertions;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.GraalError;
+import jdk.graal.compiler.debug.TTY;
 import jdk.graal.compiler.graph.Graph.Mark;
 import jdk.graal.compiler.graph.Graph.NodeEventScope;
 import jdk.graal.compiler.graph.Node;
@@ -876,6 +877,10 @@ public abstract class LoopTransformations {
             // as well.
             if (loop.getCFGLoop().getBlocks().size() < 3) {
                 return true;
+            }
+            if (DefaultLoopPolicies.Options.PartialUnrollSinkBranchesReport.getValue(loopBegin.getOptions()) && isPathWithSinkBranches(loop.getCFGLoop())) {
+                TTY.println("SinkBranchLoop\t" + loopBegin.graph().method().format("%H.%n(%p)") + "\tblocks " + loop.getCFGLoop().getBlocks().size() + "\tfrequency " +
+                                String.format("%.1f", loop.localLoopFrequency()) + "\tsize " + loop.size());
             }
             if (DefaultLoopPolicies.Options.PartialUnrollSinkBranches.getValue(loopBegin.getOptions()) && isPathWithSinkBranches(loop.getCFGLoop())) {
                 condition.getDebug().log(DebugContext.VERBOSE_LEVEL, "isUnrollableLoop %s one path with branches into sinks", loopBegin);
