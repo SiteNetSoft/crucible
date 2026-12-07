@@ -105,6 +105,8 @@ public class DefaultLoopPolicies implements LoopPolicies {
         @Option(help = "", type = OptionType.Debug) public static final OptionKey<Integer> ExactPartialUnrollMaxNodes = new OptionKey<>(200);
 
         @Option(help = "", type = OptionType.Debug) public static final OptionKey<Integer> UnrollMaxIterations = new OptionKey<>(16);
+        @Option(help = "Partially unroll a counted loop whose only control flow is branches that leave the path to the back edge for good, such as a failed check that throws.", type = OptionType.Debug)
+        public static final OptionKey<Boolean> PartialUnrollSinkBranches = new OptionKey<>(false);
         // @formatter:on
     }
 
