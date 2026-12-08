@@ -168,7 +168,7 @@ public final class CrucibleOptions {
     public static final HostedOptionKey<Double> CrucibleHotContextShare = new HostedOptionKey<>(0.01);
 
     @Option(help = "A method entered at most this often, doing next to none of the recorded work, and under too few of the sampled stacks to have its calls resolved context by context, is compiled as cold.", type = OptionType.Expert)//
-    public static final HostedOptionKey<Integer> CrucibleColdMaximumCalls = new HostedOptionKey<>(100);
+    public static final HostedOptionKey<Integer> CrucibleColdMaximumCalls = new HostedOptionKey<>(30);
 
     @Option(help = "In the runtime itself, which starts threads and takes locks as often as the program asks, a method entered more often than this is not cold.", type = OptionType.Expert)//
     public static final HostedOptionKey<Integer> CrucibleColdMaximumCallsInRuntime = new HostedOptionKey<>(3);
