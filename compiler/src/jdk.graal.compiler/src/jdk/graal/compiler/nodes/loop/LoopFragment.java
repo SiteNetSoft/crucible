@@ -31,9 +31,12 @@ import java.util.Iterator;
 import java.util.List;
 
 import org.graalvm.collections.EconomicMap;
+import org.graalvm.collections.EconomicSet;
+import org.graalvm.collections.Equivalence;
 import org.graalvm.collections.MapCursor;
 import org.graalvm.collections.UnmodifiableEconomicMap;
 
+import jdk.graal.compiler.core.common.cfg.CFGLoop;
 import jdk.graal.compiler.debug.Assertions;
 import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.graal.compiler.debug.DebugContext;
@@ -45,6 +48,7 @@ import jdk.graal.compiler.graph.NodeBitMap;
 import jdk.graal.compiler.graph.iterators.NodeIterable;
 import jdk.graal.compiler.nodes.AbstractBeginNode;
 import jdk.graal.compiler.nodes.AbstractMergeNode;
+import jdk.graal.compiler.nodes.ControlSinkNode;
 import jdk.graal.compiler.nodes.EndNode;
 import jdk.graal.compiler.nodes.FixedNode;
 import jdk.graal.compiler.nodes.FrameState;
@@ -209,7 +213,27 @@ public abstract class LoopFragment {
                 exit.removeExit();
             }
         }
-
+        /*
+         * A branch into a sink that the fragment carries (see sinkBranchBlocks) may end in a merge
+         * outside it, the method's shared unwind for one. Its copy ends the same way: the merge gets
+         * the copied end and, for each of its phis, the copy's value.
+         */
+        for (Node node : original().nodes()) {
+            if (node instanceof EndNode end && !original().contains(end.merge())) {
+                AbstractMergeNode merge = end.merge();
+                EndNode copy = getDuplicatedNode(end);
+                if (merge != null && copy != null && copy.merge() == null) {
+                    graph().getDebug().log(DebugContext.VERBOSE_LEVEL, "finishDuplication: %s of %s leaves to %s with %d ends and %d phis; copy %s added", end, original().loop().loopBegin(), merge,
+                                    merge.forwardEndCount(), merge.phis().count(), copy);
+                    merge.addForwardEnd(copy);
+                    for (PhiNode phi : merge.phis().snapshot()) {
+                        ValueNode value = phi.valueAt(end);
+                        ValueNode copied = getDuplicatedNode(value);
+                        phi.addInput(copied != null ? copied : value);
+                    }
+                }
+            }
+        }
     }
 
     protected void patchNodes(final DuplicationReplacement dataFix) {
@@ -568,6 +592,13 @@ public abstract class LoopFragment {
             if (earlyExit.isDeleted() || !this.original().contains(earlyExit)) {
                 continue;
             }
+            if (!(earlyExit instanceof LoopExitNode) && next != null && this.original().contains(next)) {
+                /*
+                 * A branch into a sink the fragment carries whole (see sinkBranchBlocks): the copy
+                 * has a path of its own, there is nothing to merge.
+                 */
+                continue;
+            }
             AbstractBeginNode newEarlyExit = getDuplicatedNode(earlyExit);
             if (newEarlyExit == null) {
                 continue;
@@ -722,5 +753,159 @@ public abstract class LoopFragment {
                 }
             }
         }
+    }
+
+    /**
+     * The blocks outside the loop that control reaches from it without passing a {@link LoopExitNode}:
+     * the branches into control sinks, a bounds check that throws for one, which the control flow
+     * graph counts among the loop's exits once frame states are at the deoptimization points. The
+     * region holds no loop and no block that control also reaches from elsewhere, except that a
+     * branch may end in an {@link EndNode} into a merge outside it, the method's shared unwind for
+     * one; such a merge is the region's boundary and stays outside. Every other path through it ends
+     * in a {@link ControlSinkNode}. Null if any of that fails, an empty list if the loop has no such
+     * branch.
+     */
+    public static List<HIRBlock> sinkBranchBlocks(CFGLoop<HIRBlock> cfgLoop) {
+        List<HIRBlock> loopBlocks = cfgLoop.getBlocks();
+        DebugContext debug = cfgLoop.getHeader().getBeginNode().getDebug();
+        EconomicSet<HIRBlock> region = EconomicSet.create(Equivalence.IDENTITY);
+        ArrayList<HIRBlock> work = new ArrayList<>();
+        for (HIRBlock block : loopBlocks) {
+            for (int i = 0; i < block.getSuccessorCount(); i++) {
+                HIRBlock successor = block.getSuccessorAt(i);
+                if (!loopBlocks.contains(successor) && !(successor.getBeginNode() instanceof LoopExitNode) && region.add(successor)) {
+                    work.add(successor);
+                }
+            }
+        }
+        while (!work.isEmpty()) {
+            HIRBlock block = work.remove(work.size() - 1);
+            /*
+             * A block of the region is in no loop, or in one the loop itself is in: the branch of an
+             * inner loop that throws belongs to no loop at all once it is outside the inner one. A
+             * block in any other loop means a loop inside the region.
+             */
+            CFGLoop<HIRBlock> blockLoop = block.getLoop();
+            boolean enclosing = blockLoop == null;
+            for (CFGLoop<HIRBlock> ancestor = cfgLoop.getParent(); ancestor != null && !enclosing; ancestor = ancestor.getParent()) {
+                enclosing = ancestor == blockLoop;
+            }
+            if (!enclosing || block.getBeginNode() instanceof LoopExitNode) {
+                debug.log(DebugContext.VERBOSE_LEVEL, "sinkBranchBlocks %s: %s is in a loop of its own or a loop exit", cfgLoop.getHeader(), block);
+                return null;
+            }
+            for (int i = 0; i < block.getSuccessorCount(); i++) {
+                HIRBlock successor = block.getSuccessorAt(i);
+                if (loopBlocks.contains(successor)) {
+                    debug.log(DebugContext.VERBOSE_LEVEL, "sinkBranchBlocks %s: %s comes back into the loop", cfgLoop.getHeader(), block);
+                    return null;
+                }
+                if (region.add(successor)) {
+                    work.add(successor);
+                }
+            }
+        }
+        /*
+         * A block control also reaches from outside the loop is a merge at the region's boundary, or
+         * the region is not the loop's own. Dropping a boundary merge leaves what only it reached
+         * unreachable from the loop, so those blocks go too.
+         */
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (HIRBlock block : region.toArray(new HIRBlock[region.size()])) {
+                int inside = 0;
+                for (int i = 0; i < block.getPredecessorCount(); i++) {
+                    HIRBlock predecessor = block.getPredecessorAt(i);
+                    if (loopBlocks.contains(predecessor) || region.contains(predecessor)) {
+                        inside++;
+                    }
+                }
+                if (inside == block.getPredecessorCount()) {
+                    continue;
+                }
+                if (inside > 0 && !(block.getBeginNode() instanceof AbstractMergeNode)) {
+                    debug.log(DebugContext.VERBOSE_LEVEL, "sinkBranchBlocks %s: %s (%s) is also reached from outside and is not a merge", cfgLoop.getHeader(), block, block.getBeginNode());
+                    return null;
+                }
+                region.remove(block);
+                changed = true;
+            }
+        }
+        List<HIRBlock> result = new ArrayList<>();
+        for (HIRBlock block : region) {
+            if (block.getSuccessorCount() == 0 && !(block.getEndNode() instanceof ControlSinkNode)) {
+                debug.log(DebugContext.VERBOSE_LEVEL, "sinkBranchBlocks %s: %s ends in %s, not a sink", cfgLoop.getHeader(), block, block.getEndNode());
+                return null;
+            }
+            for (int i = 0; i < block.getSuccessorCount(); i++) {
+                HIRBlock successor = block.getSuccessorAt(i);
+                if (!region.contains(successor) && !(block.getEndNode() instanceof EndNode && successor.getBeginNode() instanceof AbstractMergeNode)) {
+                    debug.log(DebugContext.VERBOSE_LEVEL, "sinkBranchBlocks %s: %s ends in %s and leaves the region to %s (%s)", cfgLoop.getHeader(), block, block.getEndNode(), successor,
+                                    successor.getBeginNode());
+                    return null;
+                }
+            }
+            result.add(block);
+            debug.log(DebugContext.VERBOSE_LEVEL, "sinkBranchBlocks %s: region block %s %s..%s", cfgLoop.getHeader(), block, block.getBeginNode(), block.getEndNode());
+        }
+        return result;
+    }
+
+    /**
+     * Whether the blocks of the loop that reach its back edge form a single path, every branch off
+     * it ending in a control sink (a throw, a deoptimization) without coming back: either a block of
+     * the loop that ends in a sink, or a branch out of the loop that is not a loop exit, which
+     * {@link #sinkBranchBlocks} has to accept. Such a loop is as flow-less as the partial unroller
+     * requires: a copy of the body is that path with the same branches into sinks hanging off it.
+     */
+    public static boolean isPathWithSinkBranches(CFGLoop<HIRBlock> cfgLoop) {
+        if (sinkBranchBlocks(cfgLoop) == null) {
+            return false;
+        }
+        List<HIRBlock> blocks = cfgLoop.getBlocks();
+        EconomicSet<HIRBlock> sinks = EconomicSet.create(Equivalence.IDENTITY);
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (HIRBlock block : blocks) {
+                if (sinks.contains(block)) {
+                    continue;
+                }
+                boolean sink = block.getEndNode() instanceof ControlSinkNode;
+                if (!sink && block.getSuccessorCount() > 0) {
+                    sink = true;
+                    for (int i = 0; i < block.getSuccessorCount(); i++) {
+                        if (!sinks.contains(block.getSuccessorAt(i))) {
+                            sink = false;
+                            break;
+                        }
+                    }
+                }
+                if (sink) {
+                    sinks.add(block);
+                    changed = true;
+                }
+            }
+        }
+        for (HIRBlock block : blocks) {
+            if (sinks.contains(block)) {
+                continue;
+            }
+            if (block != cfgLoop.getHeader() && block.getPredecessorCount() != 1) {
+                return false;
+            }
+            int onPath = 0;
+            for (int i = 0; i < block.getSuccessorCount(); i++) {
+                HIRBlock successor = block.getSuccessorAt(i);
+                if (blocks.contains(successor) && !sinks.contains(successor)) {
+                    onPath++;
+                }
+            }
+            if (onPath > 1) {
+                return false;
+            }
+        }
+        return true;
     }
 }

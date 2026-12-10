@@ -31,11 +31,9 @@ import java.util.Iterator;
 import java.util.List;
 
 import org.graalvm.collections.EconomicMap;
-import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Equivalence;
 
 import jdk.graal.compiler.core.common.RetryableBailoutException;
-import jdk.graal.compiler.core.common.cfg.CFGLoop;
 import jdk.graal.compiler.core.common.calc.CanonicalCondition;
 import jdk.graal.compiler.core.common.type.IntegerStamp;
 import jdk.graal.compiler.debug.Assertions;
@@ -51,7 +49,6 @@ import jdk.graal.compiler.nodes.AbstractBeginNode;
 import jdk.graal.compiler.nodes.AbstractEndNode;
 import jdk.graal.compiler.nodes.AbstractMergeNode;
 import jdk.graal.compiler.nodes.BeginNode;
-import jdk.graal.compiler.nodes.ControlSinkNode;
 import jdk.graal.compiler.nodes.ControlSplitNode;
 import jdk.graal.compiler.nodes.EndNode;
 import jdk.graal.compiler.nodes.FixedGuardNode;
@@ -78,7 +75,6 @@ import jdk.graal.compiler.nodes.calc.AddNode;
 import jdk.graal.compiler.nodes.calc.CompareNode;
 import jdk.graal.compiler.nodes.calc.ConditionalNode;
 import jdk.graal.compiler.nodes.cfg.ControlFlowGraph;
-import jdk.graal.compiler.nodes.cfg.HIRBlock;
 import jdk.graal.compiler.nodes.extended.OpaqueNode;
 import jdk.graal.compiler.nodes.extended.SwitchNode;
 import jdk.graal.compiler.nodes.loop.CountedLoopInfo;
@@ -878,78 +874,22 @@ public abstract class LoopTransformations {
             if (loop.getCFGLoop().getBlocks().size() < 3) {
                 return true;
             }
-            if (DefaultLoopPolicies.Options.PartialUnrollSinkBranchesReport.getValue(loopBegin.getOptions()) && isPathWithSinkBranches(loop.getCFGLoop())) {
+            if (DefaultLoopPolicies.Options.PartialUnrollSinkBranchesReport.getValue(loopBegin.getOptions()) && LoopFragment.isPathWithSinkBranches(loop.getCFGLoop())) {
                 TTY.println("SinkBranchLoop\t" + loopBegin.graph().method().format("%H.%n(%p)") + "\tblocks " + loop.getCFGLoop().getBlocks().size() + "\tfrequency " +
                                 String.format("%.1f", loop.localLoopFrequency()) + "\tsize " + loop.size());
             }
-            if (DefaultLoopPolicies.Options.PartialUnrollSinkBranches.getValue(loopBegin.getOptions()) && isPathWithSinkBranches(loop.getCFGLoop())) {
+            /*
+             * The counted exit has to be a loop exit proper: a loop that runs out into a sink would
+             * have that sink as a branch of its own, and the pre-main-post transformation looks
+             * for the merge after the counted exit.
+             */
+            if (DefaultLoopPolicies.Options.PartialUnrollSinkBranches.getValue(loopBegin.getOptions()) && loop.counted().getCountedExit() instanceof LoopExitNode &&
+                            LoopFragment.isPathWithSinkBranches(loop.getCFGLoop())) {
                 condition.getDebug().log(DebugContext.VERBOSE_LEVEL, "isUnrollableLoop %s one path with branches into sinks", loopBegin);
                 return true;
             }
             condition.getDebug().log(DebugContext.VERBOSE_LEVEL, "isUnrollableLoop %s too large to unroll %s ", loopBegin, loop.getCFGLoop().getBlocks().size());
         }
         return false;
-    }
-
-    /**
-     * Whether the blocks of the loop that reach its back edge form a single path, every branch off
-     * it ending in a control sink (a throw, a deoptimization) without coming back. Such a branch is
-     * either a block of the loop that ends in a sink or a successor outside the loop that is not a
-     * loop exit: control cannot leave a loop other than through a loop exit except into a sink. The
-     * loop is then as flow-less as the partial unroller requires: a copy of the body is that path
-     * with the same branches into sinks hanging off it.
-     */
-    private static boolean isPathWithSinkBranches(CFGLoop<HIRBlock> cfgLoop) {
-        List<HIRBlock> blocks = cfgLoop.getBlocks();
-        EconomicSet<HIRBlock> sinks = EconomicSet.create(Equivalence.IDENTITY);
-        boolean changed = true;
-        while (changed) {
-            changed = false;
-            for (HIRBlock block : blocks) {
-                if (sinks.contains(block)) {
-                    continue;
-                }
-                boolean sink = block.getEndNode() instanceof ControlSinkNode;
-                if (!sink && block.getSuccessorCount() > 0) {
-                    sink = true;
-                    for (int i = 0; i < block.getSuccessorCount(); i++) {
-                        if (!sinks.contains(block.getSuccessorAt(i))) {
-                            sink = false;
-                            break;
-                        }
-                    }
-                }
-                if (sink) {
-                    sinks.add(block);
-                    changed = true;
-                }
-            }
-        }
-        DebugContext debug = cfgLoop.getHeader().getBeginNode().getDebug();
-        if (debug.isLogEnabled(DebugContext.VERBOSE_LEVEL)) {
-            for (HIRBlock block : blocks) {
-                debug.log(DebugContext.VERBOSE_LEVEL, "isPathWithSinkBranches %s: %s..%s preds %d succs %d sink %b", block, block.getBeginNode(), block.getEndNode(), block.getPredecessorCount(),
-                                block.getSuccessorCount(), sinks.contains(block));
-            }
-        }
-        for (HIRBlock block : blocks) {
-            if (sinks.contains(block)) {
-                continue;
-            }
-            if (block != cfgLoop.getHeader() && block.getPredecessorCount() != 1) {
-                return false;
-            }
-            int onPath = 0;
-            for (int i = 0; i < block.getSuccessorCount(); i++) {
-                HIRBlock successor = block.getSuccessorAt(i);
-                if (blocks.contains(successor) && !sinks.contains(successor)) {
-                    onPath++;
-                }
-            }
-            if (onPath > 1) {
-                return false;
-            }
-        }
-        return true;
     }
 }
