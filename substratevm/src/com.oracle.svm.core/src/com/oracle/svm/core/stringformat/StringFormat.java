@@ -150,8 +150,8 @@ public final class StringFormat {
         while (nextArgIndex < args.length) {
             char conversion = conversions.charAt(nextCharIndex++);
             Object arg = args[nextArgIndex++];
-            FormatModifiers modifiers = readModifiers(conversions, nextCharIndex);
-            nextCharIndex = modifiers.nextCharIndex;
+            int modifiers = readModifiers(conversions, nextCharIndex);
+            nextCharIndex = modifiersNextCharIndex(modifiers);
             appendArgument(context, arg, conversion, modifiers);
         }
         assert nextCharIndex == conversions.length();
@@ -181,15 +181,46 @@ public final class StringFormat {
             }
 
             Object arg = args[nextArgIndex++];
-            FormatModifiers modifiers = readModifiers(conversions, nextCharIndex);
-            nextCharIndex = modifiers.nextCharIndex;
+            int modifiers = readModifiers(conversions, nextCharIndex);
+            nextCharIndex = modifiersNextCharIndex(modifiers);
             appendArgument(context, arg, conversion, modifiers);
         }
         assert nextCharIndex == conversions.length();
         return context.result.toString();
     }
 
-    private static FormatModifiers readModifiers(String conversions, int nextCharIndex) {
+    /*
+     * The modifiers of one conversion, packed in an int so that reading them allocates nothing:
+     * bits 0 to 15 hold the index of the character after them, bits 16 to 19 the width plus one
+     * (zero for none), bits 20 to 23 the precision plus one, bit 24 the alternate form and bit 25
+     * zero padding (space padding otherwise).
+     */
+    private static final int MODIFIERS_WIDTH_SHIFT = 16;
+    private static final int MODIFIERS_PRECISION_SHIFT = 20;
+    private static final int MODIFIERS_ALTERNATE = 1 << 24;
+    private static final int MODIFIERS_ZERO_PADDING = 1 << 25;
+
+    private static int modifiersNextCharIndex(int modifiers) {
+        return modifiers & 0xffff;
+    }
+
+    private static int modifiersWidth(int modifiers) {
+        return ((modifiers >>> MODIFIERS_WIDTH_SHIFT) & 0xf) - 1;
+    }
+
+    private static int modifiersPrecision(int modifiers) {
+        return ((modifiers >>> MODIFIERS_PRECISION_SHIFT) & 0xf) - 1;
+    }
+
+    private static boolean modifiersAlternate(int modifiers) {
+        return (modifiers & MODIFIERS_ALTERNATE) != 0;
+    }
+
+    private static char modifiersPadding(int modifiers) {
+        return (modifiers & MODIFIERS_ZERO_PADDING) != 0 ? '0' : ' ';
+    }
+
+    private static int readModifiers(String conversions, int nextCharIndex) {
         int charIndex = nextCharIndex;
         boolean alternate = false;
         int width = -1;
@@ -209,10 +240,13 @@ public final class StringFormat {
             precision = conversions.charAt(charIndex) - '0';
             charIndex++;
         }
-        return new FormatModifiers(alternate, width, padding, precision, charIndex);
+        assert charIndex <= 0xffff && width <= 9 && precision <= 9;
+        return charIndex | ((width + 1) << MODIFIERS_WIDTH_SHIFT) | ((precision + 1) << MODIFIERS_PRECISION_SHIFT) | (alternate ? MODIFIERS_ALTERNATE : 0) | (padding == '0' ? MODIFIERS_ZERO_PADDING : 0);
     }
 
-    private static void appendArgument(FormatContext context, Object arg, char conversion, FormatModifiers modifiers) {
+    private static void appendArgument(FormatContext context, Object arg, char conversion, int modifiers) {
+        int width = modifiersWidth(modifiers);
+        int precision = modifiersPrecision(modifiers);
         if (arg == null) {
             String string;
             if (conversion == BOOLEAN) {
@@ -222,38 +256,38 @@ public final class StringFormat {
             } else {
                 string = isUpperCaseConversion(conversion) ? "NULL" : "null";
             }
-            appendString(context.result, string, modifiers.width, ' ', modifiers.precision);
+            appendString(context.result, string, width, ' ', precision);
             return;
         }
 
         switch (conversion) {
             case DECIMAL_INTEGER:
-                appendNumber(context.defaultLocale, context.explicitLocale, context.result, arg, conversion, context.ensureZeroChar(), modifiers.alternate, modifiers.width, modifiers.padding);
+                appendNumber(context.defaultLocale, context.explicitLocale, context.result, arg, conversion, context.ensureZeroChar(), modifiersAlternate(modifiers), width, modifiersPadding(modifiers));
                 break;
             case OCTAL_INTEGER:
             case HEXADECIMAL_INTEGER:
             case HEXADECIMAL_INTEGER_UPPER:
-                appendNumber(context.defaultLocale, context.explicitLocale, context.result, arg, conversion, '0', modifiers.alternate, modifiers.width, modifiers.padding);
+                appendNumber(context.defaultLocale, context.explicitLocale, context.result, arg, conversion, '0', modifiersAlternate(modifiers), width, modifiersPadding(modifiers));
                 break;
             case BOOLEAN:
             case BOOLEAN_UPPER:
-                appendBoolean(context.defaultLocale, context.explicitLocale, context.result, arg, conversion, modifiers.width, modifiers.precision);
+                appendBoolean(context.defaultLocale, context.explicitLocale, context.result, arg, conversion, width, precision);
                 break;
             case HASHCODE:
             case HASHCODE_UPPER:
-                appendHashCode(context.defaultLocale, context.explicitLocale, context.result, arg, conversion, modifiers.width, modifiers.precision);
+                appendHashCode(context.defaultLocale, context.explicitLocale, context.result, arg, conversion, width, precision);
                 break;
             case CHARACTER:
             case CHARACTER_UPPER:
-                appendCharacter(context.defaultLocale, context.explicitLocale, context.result, arg, conversion, modifiers.width);
+                appendCharacter(context.defaultLocale, context.explicitLocale, context.result, arg, conversion, width);
                 break;
             case STRING:
             case STRING_UPPER:
                 if (arg instanceof Formattable) {
                     Formatter stringFormatter = context.ensureFormatter();
-                    ((Formattable) arg).formatTo(stringFormatter, conversion == STRING_UPPER ? FormattableFlags.UPPERCASE : 0, modifiers.width, modifiers.precision);
+                    ((Formattable) arg).formatTo(stringFormatter, conversion == STRING_UPPER ? FormattableFlags.UPPERCASE : 0, width, precision);
                 } else {
-                    appendString(context.defaultLocale, context.explicitLocale, context.result, arg.toString(), conversion == STRING_UPPER, modifiers.width, modifiers.precision);
+                    appendString(context.defaultLocale, context.explicitLocale, context.result, arg.toString(), conversion == STRING_UPPER, width, precision);
                 }
                 break;
             default:
@@ -289,21 +323,6 @@ public final class StringFormat {
 
     }
 
-    private static final class FormatModifiers {
-        final boolean alternate;
-        final int width;
-        final char padding;
-        final int precision;
-        final int nextCharIndex;
-
-        FormatModifiers(boolean alternate, int width, char padding, int precision, int nextCharIndex) {
-            this.alternate = alternate;
-            this.width = width;
-            this.padding = padding;
-            this.precision = precision;
-            this.nextCharIndex = nextCharIndex;
-        }
-    }
 
     private static boolean isUpperCaseConversion(char conversion) {
         return conversion == HEXADECIMAL_INTEGER_UPPER || conversion == BOOLEAN_UPPER || conversion == HASHCODE_UPPER || conversion == CHARACTER_UPPER || conversion == STRING_UPPER;
@@ -351,6 +370,11 @@ public final class StringFormat {
                 throw new IllegalFormatConversionException(conversion, arg.getClass());
             }
 
+            if (zeroChar == '0' && value != Long.MIN_VALUE) {
+                /* The common case: the digits go straight into the builder, no intermediate string. */
+                appendLong(result, value, hexadecimal ? 4 : octal ? 3 : 0, uppercase, alternate, width, padding);
+                return;
+            }
             if (hexadecimal) {
                 string = Long.toHexString(value);
             } else if (octal) {
@@ -399,6 +423,51 @@ public final class StringFormat {
                 result.append((char) (c - '0' + zeroChar));
             } else {
                 result.append(c);
+            }
+        }
+    }
+
+    /**
+     * Appends a number as {@link #appendNumber} would, without the intermediate string: a
+     * decimal {@code value}, or for {@code radixShift} 3 or 4 its octal or hexadecimal digits, read
+     * unsigned like {@link Long#toHexString}. The sign goes before zero padding or a prefix, and
+     * after space padding, as {@link java.util.Formatter} puts it.
+     */
+    private static void appendLong(StringBuilder result, long value, int radixShift, boolean uppercase, boolean alternate, int width, char padding) {
+        boolean negative = radixShift == 0 && value < 0;
+        long magnitude = negative ? -value : value;
+        int digits;
+        if (radixShift == 0) {
+            digits = 1;
+            for (long rest = magnitude; rest >= 10; rest /= 10) {
+                digits++;
+            }
+        } else {
+            digits = Math.max(1, (64 - Long.numberOfLeadingZeros(value) + radixShift - 1) / radixShift);
+        }
+        String prefix = "";
+        if (alternate) {
+            prefix = radixShift == 3 ? "0" : uppercase ? "0X" : "0x";
+        }
+        boolean signBeforePadding = negative && (padding == '0' || !prefix.isEmpty());
+        if (signBeforePadding) {
+            result.append('-');
+        }
+        result.append(prefix);
+        for (int i = digits + (negative ? 1 : 0) + prefix.length(); i < width; i++) {
+            result.append(padding);
+        }
+        if (negative && !signBeforePadding) {
+            result.append('-');
+        }
+        if (radixShift == 0) {
+            result.append(magnitude);
+        } else {
+            int mask = (1 << radixShift) - 1;
+            char letter = uppercase ? 'A' : 'a';
+            for (int shift = (digits - 1) * radixShift; shift >= 0; shift -= radixShift) {
+                int digit = (int) (value >>> shift) & mask;
+                result.append((char) (digit < 10 ? '0' + digit : letter + digit - 10));
             }
         }
     }
