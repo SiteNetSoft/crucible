@@ -316,7 +316,18 @@ public final class StringFormat {
 
         char ensureZeroChar() {
             if (zeroChar == null) {
-                zeroChar = getZeroChar(defaultLocale ? Locale.getDefault(Locale.Category.FORMAT) : explicitLocale);
+                Locale locale = defaultLocale ? Locale.getDefault(Locale.Category.FORMAT) : explicitLocale;
+                /*
+                 * Nearly every call formats for the same locale: remember the last one's answer, so
+                 * that a decimal number does not look its locale up in the map at every call.
+                 */
+                ZeroCharCache cache = zeroCharCache;
+                if (cache != null && cache.locale == locale) {
+                    zeroChar = cache.zeroChar;
+                } else {
+                    zeroChar = getZeroChar(locale);
+                    zeroCharCache = new ZeroCharCache(locale, zeroChar);
+                }
             }
             return zeroChar.charValue();
         }
@@ -537,6 +548,19 @@ public final class StringFormat {
             return explicitLocale;
         }
         return Locale.getDefault(Locale.Category.FORMAT);
+    }
+
+    /** The zero character of the locale last asked about, see {@link FormatContext#ensureZeroChar}. */
+    private static volatile ZeroCharCache zeroCharCache;
+
+    private static final class ZeroCharCache {
+        final Locale locale;
+        final Character zeroChar;
+
+        ZeroCharCache(Locale locale, Character zeroChar) {
+            this.locale = locale;
+            this.zeroChar = zeroChar;
+        }
     }
 
     static Character getZeroChar(Locale locale) {
