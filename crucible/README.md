@@ -127,6 +127,7 @@ converted profile drives the build as well as one of our own.
 | --- | --- |
 | Branch probabilities | counted in every place a method is inlined, including the places where the compiler could decide the branch and removed it, so that what is recorded for a calling context has both sides of it; applied before inlining, so layout, inlining and the loop optimizations all see them |
 | Loop range splitting | a hot counted loop whose checks the profile saw go one way nearly always is run in three parts, the middle one without the checks; this is also what lets the vectorizer take it |
+| Unrolling past a thrown check | opt-in, `-H:+PartialUnrollSinkBranches`: a hot counted loop whose only branches leave for good, such as a bounds check that throws, is partially unrolled like a loop without them; the stock unroller refuses any loop with a branch. zxing 2% faster (its gap to Oracle's profiled image from 3% to 1%); nothing measurable on the fourteen Renaissance benchmarks or the other twenty programs, image at most 1% larger |
 | Receiver types | counted at every virtual call in every place its method is inlined, including the places where the compiler could work the receiver out and the call is no longer virtual, so that what is recorded for a call is everything that came through it; the inliner tests for the common receivers first and inlines their methods |
 | Call counts | of every method, inlined or not |
 | The collector | its branches are counted as the program's are, so a program that spends its time collecting gets a collector laid out for what its heap looks like |
@@ -358,6 +359,8 @@ All are `-H:` options and need `-H:+UnlockExperimentalVMOptions`.
 | `CrucibleTypeGuard` | by level | guard a biased virtual call before inlining; on at `-O2` and below |
 | `CrucibleProfileDiagnostics` | off | say what was passed over and why |
 | `CrucibleProfileTrace=<substring>` | | report every profile lookup whose context contains the substring, and print the inliner's call tree for the methods that match: every call it looked at, inlined or not, and why not |
+| `PartialUnrollSinkBranches` | off | let the partial unroller take a hot counted loop whose only branches go into throws or other dead ends. zxing −2% with a profile; level everywhere else measured |
+| `PartialUnrollSinkBranchesReport` | off | print each loop the option would unroll, without unrolling it |
 
 ## Building CrucibleVM
 

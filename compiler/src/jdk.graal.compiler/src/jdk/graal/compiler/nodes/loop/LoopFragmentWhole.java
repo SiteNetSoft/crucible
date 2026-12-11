@@ -24,16 +24,24 @@
  */
 package jdk.graal.compiler.nodes.loop;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import jdk.graal.compiler.core.common.cfg.CFGLoop;
+import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.graph.Graph;
 import jdk.graal.compiler.graph.Graph.DuplicationReplacement;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.graph.NodeBitMap;
+import jdk.graal.compiler.nodes.AbstractEndNode;
+import jdk.graal.compiler.nodes.AbstractMergeNode;
 import jdk.graal.compiler.nodes.EndNode;
 import jdk.graal.compiler.nodes.FixedNode;
+import jdk.graal.compiler.nodes.FrameState;
 import jdk.graal.compiler.nodes.LoopBeginNode;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.cfg.HIRBlock;
+import jdk.graal.compiler.nodes.extended.ForeignCallNode;
 
 public class LoopFragmentWhole extends LoopFragment {
 
@@ -65,7 +73,27 @@ public class LoopFragmentWhole extends LoopFragment {
         if (nodes == null) {
             CFGLoop<HIRBlock> loop = loop().getCFGLoop();
             NodeBitMap loopNodes = graph().createNodeBitMap();
-            LoopFragment.computeNodes(loopNodes, graph(), loop(), LoopFragment.toHirBlocks(loop.getBlocks()), LoopFragment.toHirBlocks(loop.getLoopExits()));
+            List<HIRBlock> blocks = loop.getBlocks();
+            if (DefaultLoopPolicies.Options.PartialUnrollSinkBranches.getValue(graph().getOptions())) {
+                /*
+                 * Once frame states are at the deoptimization points, the branches of the loop that
+                 * go into a sink are outside its blocks; a copy of the loop has to carry them along
+                 * with its own values, so they count as the loop's here.
+                 */
+                List<HIRBlock> sinkBranches = LoopFragment.sinkBranchBlocks(loop);
+                if (sinkBranches != null && !sinkBranches.isEmpty()) {
+                    blocks = new ArrayList<>(loop.getBlocks());
+                    blocks.addAll(sinkBranches);
+                }
+            }
+            LoopFragment.computeNodes(loopNodes, graph(), loop(), LoopFragment.toHirBlocks(blocks), LoopFragment.toHirBlocks(loop.getLoopExits()));
+            if (blocks != loop.getBlocks() && graph().getDebug().isLogEnabled(DebugContext.VERBOSE_LEVEL)) {
+                for (Node n : loopNodes) {
+                    if (n instanceof FrameState || n instanceof ForeignCallNode || n instanceof AbstractMergeNode || n instanceof AbstractEndNode) {
+                        graph().getDebug().log(DebugContext.VERBOSE_LEVEL, "whole nodes of %s with sink branches: %s inputs %s usages %s", loop().loopBegin(), n, n.inputs().snapshot(), n.usages().snapshot());
+                    }
+                }
+            }
             nodes = loopNodes;
         }
         return nodes;

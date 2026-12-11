@@ -59,6 +59,7 @@ import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.graph.NodeBitMap;
 import jdk.graal.compiler.nodes.AbstractBeginNode;
 import jdk.graal.compiler.nodes.ControlSplitNode;
+import jdk.graal.compiler.nodes.FixedNode;
 import jdk.graal.compiler.nodes.Invoke;
 import jdk.graal.compiler.nodes.LoopBeginNode;
 import jdk.graal.compiler.nodes.ProfileData;
@@ -105,6 +106,10 @@ public class DefaultLoopPolicies implements LoopPolicies {
         @Option(help = "", type = OptionType.Debug) public static final OptionKey<Integer> ExactPartialUnrollMaxNodes = new OptionKey<>(200);
 
         @Option(help = "", type = OptionType.Debug) public static final OptionKey<Integer> UnrollMaxIterations = new OptionKey<>(16);
+        @Option(help = "Partially unroll a counted loop whose only control flow is branches that leave the path to the back edge for good, such as a failed check that throws.", type = OptionType.Debug)
+        public static final OptionKey<Boolean> PartialUnrollSinkBranches = new OptionKey<>(false);
+        @Option(help = "Print each loop that PartialUnrollSinkBranches would let the partial unroller take, without unrolling it.", type = OptionType.Debug)
+        public static final OptionKey<Boolean> PartialUnrollSinkBranchesReport = new OptionKey<>(false);
         // @formatter:on
     }
 
@@ -285,11 +290,19 @@ public class DefaultLoopPolicies implements LoopPolicies {
                 return false;
             }
             // Check whether we're allowed to unroll this loop
+            boolean sinkBranches = Options.PartialUnrollSinkBranches.getValue(options);
             for (Node node : loop.inside().nodes()) {
                 if (node instanceof ControlFlowAnchorNode) {
                     return false;
                 }
                 if (node instanceof Invoke || node instanceof ForeignCall) {
+                    /*
+                     * A call on a branch into a sink, the stub a lowered throw calls for one, never
+                     * returns to the loop; it is not what this rule is about.
+                     */
+                    if (sinkBranches && node instanceof FixedNode fixed && !loop.getCFGLoop().getBlocks().contains(loop.loopsData().getCFG().blockFor(fixed))) {
+                        continue;
+                    }
                     return false;
                 }
             }
