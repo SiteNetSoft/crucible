@@ -74,7 +74,8 @@ final class BacktraceVisitor extends JavaStackFrameVisitor {
 
     /*
      * Empirical data suggests that most stack traces tend to be relatively short (<100). We choose
-     * the initial size so that these cases do not need to reallocate the array.
+     * the initial size so that these cases do not need to reallocate the array; the result is
+     * trimmed to its used length when more than half of it would otherwise be retained as zeros.
      */
     static final int INITIAL_TRACE_SIZE = 80;
     private long[] rawBacktrace = new long[INITIAL_TRACE_SIZE];
@@ -293,13 +294,17 @@ final class BacktraceVisitor extends JavaStackFrameVisitor {
      * Otherwise, it returns a {@link BacktraceHolder} that wraps the raw array together with the
      * side array for GC-tracked references.
      * <p>
-     * We intentionally do not trim the arrays to {@code rawIndex} / {@code sideIndex}. The
-     * assumption is that most exception stack traces are short-lived, so avoiding an extra copy on
-     * every throw is preferable to minimizing the retained size of long-lived exceptions.
+     * The raw array is trimmed to {@code rawIndex} when more than half of it is unused, so a
+     * retained exception does not keep an array mostly made of zeros; a trace that filled its array
+     * is kept as is to spare the copy. The side array is not trimmed.
      */
     Object getBacktraceHolder() {
         try {
-            return sideBacktrace != null ? new BacktraceHolder(rawBacktrace, sideBacktrace) : rawBacktrace;
+            long[] raw = rawBacktrace;
+            if (rawIndex < raw.length / 2) {
+                raw = Arrays.copyOf(raw, rawIndex);
+            }
+            return sideBacktrace != null ? new BacktraceHolder(raw, sideBacktrace) : raw;
         } finally {
             rawBacktrace = null;
             sideBacktrace = null;

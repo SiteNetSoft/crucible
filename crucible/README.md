@@ -361,6 +361,7 @@ All are `-H:` options and need `-H:+UnlockExperimentalVMOptions`.
 | `CrucibleProfileTrace=<substring>` | | report every profile lookup whose context contains the substring, and print the inliner's call tree for the methods that match: every call it looked at, inlined or not, and why not |
 | `PartialUnrollSinkBranches` | off | let the partial unroller take a hot counted loop whose only branches go into throws or other dead ends. zxing −2% with a profile; level everywhere else measured |
 | `PartialUnrollSinkBranchesReport` | off | print each loop the option would unroll, without unrolling it |
+| `CodeInfoIndexGranularity` | 256 | an upstream option: the distance in bytes between the entries of the index that a stack walk or a stack-trace decode starts from. Decoding an exception's trace scans from the entry, so 64 makes `getStackTrace` 32% faster for an image 6% larger; creating the exception does not change. Worth it for a program that prints or inspects many traces, such as a logger capturing locations |
 
 ## Building CrucibleVM
 
