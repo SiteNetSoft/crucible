@@ -55,8 +55,10 @@ import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.nodes.NamedLocationIdentity;
 import jdk.graal.compiler.nodes.java.ArrayLengthNode;
+import jdk.vm.ci.meta.JavaKind;
 
 /**
  * Support for allocating and accessing non-moving arrays. Such arrays are safe to access during
@@ -441,7 +443,24 @@ public final class NonmovableArrays {
             return (T) hosted[index];
         }
         assert matches(array, false, ObjectLayout.singleton().getReferenceSize());
-        return (T) ReferenceAccess.singleton().readObjectAt(addressOf(array, index), true);
+        return (T) ReferenceAccess.singleton().readObjectAt(objectElementAddress(array, index), true);
+    }
+
+    /**
+     * The address of an element of an object array, from the layout's constants: an object array's
+     * base offset and element size are fixed, so unlike {@link #addressOf} this reads neither the
+     * hub nor its layout encoding, which a stack walk did twice per frame to reach the tether.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    private static Pointer objectElementAddress(NonmovableObjectArray<?> array, int index) {
+        assert index >= 0 && index < lengthOf(array);
+        long offset = objectArrayBaseOffset() + ((long) index) * ObjectLayout.singleton().getReferenceSize();
+        return ((Pointer) array).add(Word.unsigned(offset));
+    }
+
+    @Fold
+    static int objectArrayBaseOffset() {
+        return ObjectLayout.singleton().getArrayBaseOffset(JavaKind.Object);
     }
 
     /** Writes the value at the given index in an object array. */
@@ -453,7 +472,7 @@ public final class NonmovableArrays {
             return;
         }
         assert matches(array, false, ObjectLayout.singleton().getReferenceSize());
-        ReferenceAccess.singleton().writeObjectAt(addressOf(array, index), value, true);
+        ReferenceAccess.singleton().writeObjectAt(objectElementAddress(array, index), value, true);
     }
 
     /**

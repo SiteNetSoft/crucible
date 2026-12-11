@@ -124,6 +124,9 @@ public final class CodeInfoDecoder {
     public static class Options {
         @Option(help = "The granularity of the index for looking up code metadata. Should be a power of 2. Larger values make the index smaller, but access slower.")//
         public static final HostedOptionKey<Integer> CodeInfoIndexGranularity = new HostedOptionKey<>(256);
+
+        @Option(help = "Keep the code metadata of the image's return addresses looked up last (1024 entries, 32 KB) in front of the decoder, so that a stack walk does not decode a return address twice.")//
+        public static final HostedOptionKey<Boolean> CodeInfoLookupCache = new HostedOptionKey<>(true);
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -239,8 +242,87 @@ public final class CodeInfoDecoder {
         codeInfoQueryResult.frameInfo = CodeInfoQueryResult.NO_FRAME_INFO;
     }
 
+    /**
+     * The code metadata of the image's return addresses looked up last, in front of the decoder. A
+     * stack walk, which every exception's trace and every collection's root scan is, meets the same
+     * return addresses over and over, and decoding one costs an index block, a scan of up to a
+     * chunk of entries and a switch per field. Direct-mapped by the IP, four words per entry, each
+     * word tagged with the IP it is for in its upper half, so that two threads filling one slot
+     * cannot leave a mix a reader takes for a whole; image code never changes, so an entry is
+     * never stale. Only the first image layer's code is cached: its relative IPs are a key by
+     * themselves.
+     */
+    private static final int LOOKUP_CACHE_ENTRIES = 1024;
+    private static final int LOOKUP_CACHE_ENTRY_WORDS = 4;
+    private static final long[] LOOKUP_CACHE = new long[LOOKUP_CACHE_ENTRIES * LOOKUP_CACHE_ENTRY_WORDS];
+    private static final long LOOKUP_CACHE_TAG_MASK = 0xFFFFFFFF00000000L;
+    private static final long LOOKUP_CACHE_VALUE_MASK = 0xFFFFFFFFL;
+
+    @Fold
+    static boolean lookupCacheEnabled() {
+        return Options.CodeInfoLookupCache.getValue();
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static boolean isLookupCacheable(CodeInfo info, long relativeIP) {
+        return lookupCacheEnabled() && info == CodeInfoTable.getFirstImageCodeInfo() && relativeIP >= 0 && relativeIP < LOOKUP_CACHE_VALUE_MASK;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int lookupCacheIndex(long relativeIP) {
+        return (int) ((relativeIP ^ (relativeIP >>> 10)) & (LOOKUP_CACHE_ENTRIES - 1)) * LOOKUP_CACHE_ENTRY_WORDS;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static long lookupCacheTag(long relativeIP) {
+        /* Plus one, so that the zero of an empty slot is no tag. */
+        return (relativeIP + 1) << Integer.SIZE;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static boolean fitsLookupCache(long value) {
+        return value == (int) value;
+    }
+
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     static void lookupCodeInfo(CodeInfo info, long relativeIP, SimpleCodeInfoQueryResult codeInfoQueryResult) {
+        boolean cacheable = isLookupCacheable(info, relativeIP);
+        if (cacheable) {
+            long[] cache = LOOKUP_CACHE;
+            int i = lookupCacheIndex(relativeIP);
+            long tag = lookupCacheTag(relativeIP);
+            long sizeWord = cache[i];
+            long exceptionWord = cache[i + 1];
+            long referenceMapWord = cache[i + 2];
+            long framePointerWord = cache[i + 3];
+            if ((((sizeWord ^ tag) | (exceptionWord ^ tag) | (referenceMapWord ^ tag) | (framePointerWord ^ tag)) & LOOKUP_CACHE_TAG_MASK) == 0) {
+                codeInfoQueryResult.setEncodedFrameSize((int) sizeWord);
+                codeInfoQueryResult.setExceptionOffset((int) exceptionWord);
+                codeInfoQueryResult.setReferenceMapIndex((int) referenceMapWord);
+                codeInfoQueryResult.setFramePointerSaveAreaOffset((int) framePointerWord);
+                return;
+            }
+        }
+        decodeCodeInfo(info, relativeIP, codeInfoQueryResult);
+        if (cacheable) {
+            long sizeEncoding = codeInfoQueryResult.getEncodedFrameSize();
+            long exceptionOffset = codeInfoQueryResult.getExceptionOffset();
+            long referenceMapIndex = codeInfoQueryResult.getReferenceMapIndex();
+            long framePointerSaveAreaOffset = codeInfoQueryResult.getFramePointerSaveAreaOffset();
+            if (fitsLookupCache(sizeEncoding) && fitsLookupCache(exceptionOffset) && fitsLookupCache(referenceMapIndex) && fitsLookupCache(framePointerSaveAreaOffset)) {
+                long[] cache = LOOKUP_CACHE;
+                int i = lookupCacheIndex(relativeIP);
+                long tag = lookupCacheTag(relativeIP);
+                cache[i] = tag | (sizeEncoding & LOOKUP_CACHE_VALUE_MASK);
+                cache[i + 1] = tag | (exceptionOffset & LOOKUP_CACHE_VALUE_MASK);
+                cache[i + 2] = tag | (referenceMapIndex & LOOKUP_CACHE_VALUE_MASK);
+                cache[i + 3] = tag | (framePointerSaveAreaOffset & LOOKUP_CACHE_VALUE_MASK);
+            }
+        }
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static void decodeCodeInfo(CodeInfo info, long relativeIP, SimpleCodeInfoQueryResult codeInfoQueryResult) {
         long sizeEncoding = INVALID_SIZE_ENCODING;
         long framePointerSaveAreaOffset = CodeInfoQueryResult.NO_FRAME_POINTER_SAVE_AREA_OFFSET;
         long entryIP = lookupEntryIP(relativeIP);
