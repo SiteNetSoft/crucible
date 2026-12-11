@@ -362,20 +362,18 @@ public final class CodeInfoDecoder {
          * Special marker values indicate the start of an extended entry of a specific form. These
          * values must therefore never be used for the basic flags of a regular entry. Extended
          * entries have a separate field for the basic flags.
+         *
+         * The IP-lookup loop runs this for every entry it passes, so the marker test and the
+         * mode's flags come from tables indexed by the first byte: written as comparisons and a
+         * switch, the compiler turned them into a jump table that every regular entry went
+         * through, and a stack walk took three times Oracle's.
          */
-        if (!isExtendedEntryMarker(firstByte)) {
+        int extendedFlags = EXTENDED_FLAGS_OF_FIRST_BYTE[firstByte];
+        if (extendedFlags == 0) {
             return firstByte;
         }
         int basicEntryFlags = NonmovableByteArrayReader.getU1(CodeInfoAccess.getCodeInfoEncodings(info), curOffset + EXTENDED_ENTRY_BASIC_FLAGS_OFFSET);
-        int entryFlags = EXTENDED_ENTRY_FLAG;
-        entryFlags |= switch (firstByte) {
-            case FIRST_BYTE_MARKER_FOR_EXTENDED_ENTRY_LEGACY -> EXTENDED_ENTRY_MODE_LEGACY | basicEntryFlags;
-            case FIRST_BYTE_MARKER_FOR_EXTENDED_ENTRY_LEGACY_WITH_FRAME_POINTER_SAVE_AREA_OFFSET -> EXTENDED_ENTRY_MODE_LEGACY_WITH_FRAME_POINTER_SAVE_AREA_OFFSET | basicEntryFlags;
-            case FIRST_BYTE_MARKER_FOR_EXTENDED_ENTRY_FI_DEFAULT -> EXTENDED_ENTRY_MODE_FI_DEFAULT | withFIDefault(basicEntryFlags);
-            case FIRST_BYTE_MARKER_FOR_EXTENDED_ENTRY_FI_INFO_ONLY_S1 -> EXTENDED_ENTRY_MODE_FI_INFO_ONLY_S1 | withFIInfoOnly(basicEntryFlags);
-            case FIRST_BYTE_MARKER_FOR_EXTENDED_ENTRY_FI_INFO_ONLY_S2 -> EXTENDED_ENTRY_MODE_FI_INFO_ONLY_S2 | withFIInfoOnly(basicEntryFlags);
-            default -> throw shouldNotReachHereUnexpectedInput(firstByte);
-        };
+        int entryFlags = extendedFlags | (basicEntryFlags & FI_KEEP_OF_FIRST_BYTE[firstByte]) | FI_SET_OF_FIRST_BYTE[firstByte];
         assert extendedEntryMode(entryFlags) == EXTENDED_ENTRY_MODE_LEGACY || extendedEntryMode(entryFlags) == EXTENDED_ENTRY_MODE_LEGACY_WITH_FRAME_POINTER_SAVE_AREA_OFFSET ||
                         CodeInfoAccess.usesFinalImageCodeInfoEncoding(info) : "Non-final images are expected to use only legacy extended entries";
         return entryFlags;
@@ -722,6 +720,22 @@ public final class CodeInfoDecoder {
     private static final byte[] FI_OFFSET;
     private static final byte[] AFTER_FI_OFFSET;
 
+    /**
+     * Indexed by the first byte of an entry: 0 for a regular entry, otherwise
+     * {@link #EXTENDED_ENTRY_FLAG} with the mode the marker stands for; and the frame-info bits
+     * the basic flags of such an entry keep and get, so that the modes with a frame info of their
+     * own ({@link #withFIDefault}, {@link #withFIInfoOnly}) need no branch in the IP-lookup loop.
+     */
+    private static final int[] EXTENDED_FLAGS_OF_FIRST_BYTE;
+    private static final int[] FI_KEEP_OF_FIRST_BYTE;
+    private static final int[] FI_SET_OF_FIRST_BYTE;
+
+    /**
+     * Indexed by the entry flags as {@link #loadEntryFlags} returns them: the size of the entry,
+     * without the byte lazy deoptimization adds, i.e. {@link #afterFramePointerSaveAreaOffset}.
+     */
+    private static final byte[] ENTRY_SIZE;
+
     static {
         assert TOTAL_BITS <= Byte.SIZE;
         int maxFlag = 1 << TOTAL_BITS;
@@ -745,6 +759,40 @@ public final class CodeInfoDecoder {
         }
 
         assert isExtendedEntryMarker((EX_OFFSET_S4 << EX_SHIFT) | (FS_SIZE_S4 << FS_SHIFT)) : "ensure very rare flag combination for extended entry markers";
+
+        EXTENDED_FLAGS_OF_FIRST_BYTE = new int[1 << Byte.SIZE];
+        FI_KEEP_OF_FIRST_BYTE = new int[1 << Byte.SIZE];
+        FI_SET_OF_FIRST_BYTE = new int[1 << Byte.SIZE];
+        for (int b = 0; b < EXTENDED_FLAGS_OF_FIRST_BYTE.length; b++) {
+            if (!isExtendedEntryMarker(b)) {
+                continue;
+            }
+            int mode = switch (b) {
+                case FIRST_BYTE_MARKER_FOR_EXTENDED_ENTRY_LEGACY -> EXTENDED_ENTRY_MODE_LEGACY;
+                case FIRST_BYTE_MARKER_FOR_EXTENDED_ENTRY_LEGACY_WITH_FRAME_POINTER_SAVE_AREA_OFFSET -> EXTENDED_ENTRY_MODE_LEGACY_WITH_FRAME_POINTER_SAVE_AREA_OFFSET;
+                case FIRST_BYTE_MARKER_FOR_EXTENDED_ENTRY_FI_DEFAULT -> EXTENDED_ENTRY_MODE_FI_DEFAULT;
+                case FIRST_BYTE_MARKER_FOR_EXTENDED_ENTRY_FI_INFO_ONLY_S1 -> EXTENDED_ENTRY_MODE_FI_INFO_ONLY_S1;
+                case FIRST_BYTE_MARKER_FOR_EXTENDED_ENTRY_FI_INFO_ONLY_S2 -> EXTENDED_ENTRY_MODE_FI_INFO_ONLY_S2;
+                default -> throw shouldNotReachHereUnexpectedInput(b);
+            };
+            EXTENDED_FLAGS_OF_FIRST_BYTE[b] = EXTENDED_ENTRY_FLAG | mode;
+            int flagsWithFI = EXTENDED_ENTRY_FLAG | mode | FI_MASK_IN_PLACE;
+            if (isExtendedFIDefault(flagsWithFI)) {
+                FI_KEEP_OF_FIRST_BYTE[b] = ~FI_MASK_IN_PLACE;
+                FI_SET_OF_FIRST_BYTE[b] = withFIDefault(0);
+            } else if (isExtendedFIInfoOnlyS1(flagsWithFI) || isExtendedFIInfoOnlyS2(flagsWithFI)) {
+                FI_KEEP_OF_FIRST_BYTE[b] = ~FI_MASK_IN_PLACE;
+                FI_SET_OF_FIRST_BYTE[b] = withFIInfoOnly(0);
+            } else {
+                FI_KEEP_OF_FIRST_BYTE[b] = BASIC_ENTRY_FLAGS_MASK;
+                FI_SET_OF_FIRST_BYTE[b] = 0;
+            }
+        }
+
+        ENTRY_SIZE = new byte[(EXTENDED_ENTRY_FLAG | EXTENDED_ENTRY_MODE_MASK | BASIC_ENTRY_FLAGS_MASK) + 1];
+        for (int f = 0; f < ENTRY_SIZE.length; f++) {
+            ENTRY_SIZE[f] = TypeConversion.asU1(afterFramePointerSaveAreaOffset(f));
+        }
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -880,7 +928,7 @@ public final class CodeInfoDecoder {
         if (DeoptimizationSupport.enabled() && LazyDeoptimization.getValue() && extractFI(entryFlags) == FI_DEOPT_ENTRY_INDEX_S4) {
             returnValueIsObjectSize = Byte.BYTES;
         }
-        return entryOffset + afterFramePointerSaveAreaOffset(entryFlags) + returnValueIsObjectSize;
+        return entryOffset + getU1(ENTRY_SIZE, entryFlags) + returnValueIsObjectSize;
     }
 
     @AlwaysInline("Make IP-lookup loop call free")
