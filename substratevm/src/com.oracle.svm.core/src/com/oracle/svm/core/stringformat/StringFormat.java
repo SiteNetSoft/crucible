@@ -56,13 +56,13 @@ import com.oracle.svm.shared.util.VMError;
  * 
  * is transformed to
  * 
- * StringFormat.format("sssd", new Object[] {"string: ", someString, " number: ", someNumber});
+ * StringFormat.format("L\u0008string: sL\u0008 number: d", new Object[] {someString, someNumber});
  * 
  * The format string is already split at format specifier positions, and the literal parts of the
- * format strings are treated the same as string format arguments. The new first parameter, called
+ * format string travel in the first parameter: the character L, their length as a character, and
+ * their text, so that they take no argument and are appended without a string of their own. The new first parameter, called
  * "conversions" since it contains the conversion specifiers of the original format string,
- * contains the direct conversion characters and compact metadata for width and precision. Literal
- * parts have the string conversion character. Fallback segments have an internal conversion
+ * contains the direct conversion characters and compact metadata for width and precision. Fallback segments have an internal conversion
  * character and consume two array elements: the fallback format string and the original argument.
  * 
  * If alternate formatting is added to a direct conversion, a {@code #} marker is added after the
@@ -124,6 +124,8 @@ public final class StringFormat {
     static final char STRING = 's';
     static final char STRING_UPPER = 'S';
     static final char FORMATTER = 'f';
+    /** Introduces a literal part: its length as a character, then its text. */
+    static final char LITERAL = 'L';
 
     static final String SUPPORTED_CONVERSIONS = "" + DECIMAL_INTEGER + OCTAL_INTEGER + HEXADECIMAL_INTEGER + HEXADECIMAL_INTEGER_UPPER + BOOLEAN + BOOLEAN_UPPER + HASHCODE + HASHCODE_UPPER +
                     CHARACTER + CHARACTER_UPPER + STRING + STRING_UPPER;
@@ -147,14 +149,21 @@ public final class StringFormat {
 
         int nextArgIndex = 0;
         int nextCharIndex = 0;
-        while (nextArgIndex < args.length) {
+        int length = conversions.length();
+        while (nextCharIndex < length) {
             char conversion = conversions.charAt(nextCharIndex++);
+            if (conversion == LITERAL) {
+                int literalLength = conversions.charAt(nextCharIndex++);
+                context.result.append(conversions, nextCharIndex, nextCharIndex + literalLength);
+                nextCharIndex += literalLength;
+                continue;
+            }
             Object arg = args[nextArgIndex++];
             int modifiers = readModifiers(conversions, nextCharIndex);
             nextCharIndex = modifiersNextCharIndex(modifiers);
             appendArgument(context, arg, conversion, modifiers);
         }
-        assert nextCharIndex == conversions.length();
+        assert nextArgIndex == args.length;
         return context.result.toString();
     }
 
@@ -171,8 +180,15 @@ public final class StringFormat {
 
         int nextArgIndex = 0;
         int nextCharIndex = 0;
-        while (nextArgIndex < args.length) {
+        int length = conversions.length();
+        while (nextCharIndex < length) {
             char conversion = conversions.charAt(nextCharIndex++);
+            if (conversion == LITERAL) {
+                int literalLength = conversions.charAt(nextCharIndex++);
+                context.result.append(conversions, nextCharIndex, nextCharIndex + literalLength);
+                nextCharIndex += literalLength;
+                continue;
+            }
             if (conversion == FORMATTER) {
                 String format = (String) args[nextArgIndex++];
                 Object arg = args[nextArgIndex++];
@@ -185,7 +201,7 @@ public final class StringFormat {
             nextCharIndex = modifiersNextCharIndex(modifiers);
             appendArgument(context, arg, conversion, modifiers);
         }
-        assert nextCharIndex == conversions.length();
+        assert nextArgIndex == args.length;
         return context.result.toString();
     }
 

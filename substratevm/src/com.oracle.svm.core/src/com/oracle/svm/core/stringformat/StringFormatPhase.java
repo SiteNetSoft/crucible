@@ -418,34 +418,25 @@ public final class StringFormatPhase extends BasePhase<Providers> {
      * array needs to be materialized immediately before the invoke.
      */
     private static void rewriteInvoke(StructuredGraph graph, MethodCallTargetNode originalCallTarget, ValueNode locale, Deque<StringFormatSpecifier> formatSpecifiers, CoreProviders providers) {
+        /*
+         * The literal parts go into the conversions string (StringFormat.LITERAL, the length, the
+         * text) and take no argument; the string's positions must fit the 16 bits the runtime
+         * packs them in.
+         */
+        StringBuilder conversionsBuilder = new StringBuilder();
         int argumentCount = 0;
         boolean usesFormatterFallback = false;
         for (StringFormatSpecifier formatSpecifier : formatSpecifiers) {
+            if (formatSpecifier.literal != null) {
+                String literal = formatSpecifier.literal;
+                for (int start = 0; start < literal.length(); start += 0xffff) {
+                    int end = Math.min(literal.length(), start + 0xffff);
+                    conversionsBuilder.append(StringFormat.LITERAL).append((char) (end - start)).append(literal, start, end);
+                }
+                continue;
+            }
             argumentCount += formatSpecifier.argumentCount();
             usesFormatterFallback |= formatSpecifier.formatterFormat != null;
-        }
-
-        VirtualObjectNode virtualObject = graph.add(new VirtualArrayNode(providers.getMetaAccess().lookupJavaType(Object.class), argumentCount));
-        AllocatedObjectNode allocatedObject = graph.unique(new AllocatedObjectNode(virtualObject));
-        CommitAllocationNode commitAllocation = graph.add(new CommitAllocationNode());
-        commitAllocation.getVirtualObjects().add(virtualObject);
-        allocatedObject.setCommit(commitAllocation);
-        commitAllocation.addLocks(Collections.emptyList());
-        commitAllocation.getEnsureVirtual().add(false);
-
-        HostedStringDeduplication deduplication = HostedStringDeduplication.singleton();
-        StringBuilder conversionsBuilder = new StringBuilder();
-        for (StringFormatSpecifier formatSpecifier : formatSpecifiers) {
-            if (formatSpecifier.literal != null) {
-                JavaConstant literal = providers.getConstantReflection().forString(deduplication.deduplicate(formatSpecifier.literal, false));
-                commitAllocation.getValues().add(ConstantNode.forConstant(literal, providers.getMetaAccess(), graph));
-            } else if (formatSpecifier.formatterFormat != null) {
-                JavaConstant formatterFormat = providers.getConstantReflection().forString(deduplication.deduplicate(formatSpecifier.formatterFormat, false));
-                commitAllocation.getValues().add(ConstantNode.forConstant(formatterFormat, providers.getMetaAccess(), graph));
-                commitAllocation.getValues().add(formatSpecifier.argument);
-            } else {
-                commitAllocation.getValues().add(formatSpecifier.argument);
-            }
             conversionsBuilder.append(formatSpecifier.conversion);
             if (formatSpecifier.alternate) {
                 conversionsBuilder.append('#');
@@ -460,6 +451,30 @@ public final class StringFormatPhase extends BasePhase<Providers> {
                 conversionsBuilder.append('.');
                 conversionsBuilder.append(formatSpecifier.precision);
             }
+        }
+        if (conversionsBuilder.length() > 0xffff) {
+            graph.getDebug().log("Format string is too long for intrinsification: %d characters", conversionsBuilder.length());
+            return;
+        }
+
+        VirtualObjectNode virtualObject = graph.add(new VirtualArrayNode(providers.getMetaAccess().lookupJavaType(Object.class), argumentCount));
+        AllocatedObjectNode allocatedObject = graph.unique(new AllocatedObjectNode(virtualObject));
+        CommitAllocationNode commitAllocation = graph.add(new CommitAllocationNode());
+        commitAllocation.getVirtualObjects().add(virtualObject);
+        allocatedObject.setCommit(commitAllocation);
+        commitAllocation.addLocks(Collections.emptyList());
+        commitAllocation.getEnsureVirtual().add(false);
+
+        HostedStringDeduplication deduplication = HostedStringDeduplication.singleton();
+        for (StringFormatSpecifier formatSpecifier : formatSpecifiers) {
+            if (formatSpecifier.literal != null) {
+                continue;
+            }
+            if (formatSpecifier.formatterFormat != null) {
+                JavaConstant formatterFormat = providers.getConstantReflection().forString(deduplication.deduplicate(formatSpecifier.formatterFormat, false));
+                commitAllocation.getValues().add(ConstantNode.forConstant(formatterFormat, providers.getMetaAccess(), graph));
+            }
+            commitAllocation.getValues().add(formatSpecifier.argument);
         }
         graph.addBeforeFixed(originalCallTarget.invoke().asFixedNode(), commitAllocation);
         assert commitAllocation.verify();
