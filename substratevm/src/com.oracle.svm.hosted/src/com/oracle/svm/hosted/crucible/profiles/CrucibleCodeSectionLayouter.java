@@ -69,7 +69,12 @@ public final class CrucibleCodeSectionLayouter implements CodeSectionLayouter {
         List<HostedMethod> executed = new ArrayList<>();
         List<HostedMethod> unobserved = new ArrayList<>();
         for (HostedMethod method : compilations.keySet()) {
-            if (profiles.getCallCountOrZero(method) > 0) {
+            /*
+             * A profile adopted from other programs carries no counts, only the order their startups
+             * first entered the methods of the library and the frameworks, so in startup mode a
+             * method with a recorded position counts as executed.
+             */
+            if (profiles.getCallCountOrZero(method) > 0 || (byStartupOrder && profiles.firstCallOrder(method) > 0)) {
                 executed.add(method);
             } else {
                 unobserved.add(method);
