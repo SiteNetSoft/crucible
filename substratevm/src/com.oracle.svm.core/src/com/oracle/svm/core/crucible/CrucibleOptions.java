@@ -302,6 +302,10 @@ public final class CrucibleOptions {
     @Option(help = "Lay the code section out in the order the profiled run first entered methods, rather than by call count.", type = OptionType.User)//
     public static final HostedOptionKey<Boolean> CrucibleCodeLayoutByStartup = new HostedOptionKey<>(false);
 
+    @Option(help = "Without a profile, lay the code section out in the order the recordings built into the builder first entered the methods of the class library and the frameworks, " +
+                    "the other methods after them by name, so that a startup touches fewer pages of code.", type = OptionType.User)//
+    public static final HostedOptionKey<Boolean> CrucibleAdoptedStartupLayout = new HostedOptionKey<>(false);
+
     @Option(help = "Without a profile, give branches the probabilities a model trained on recorded runs of other programs predicts for them.", type = OptionType.Expert)//
     public static final HostedOptionKey<Boolean> CrucibleStaticProfile = new HostedOptionKey<>(false);
 

@@ -39,8 +39,11 @@ import com.oracle.svm.core.crucible.CrucibleProfileParser;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.hosted.HostedConfiguration;
+import com.oracle.svm.hosted.code.CodeSectionLayouter;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.util.LogUtils;
+
+import org.graalvm.nativeimage.ImageSingletons;
 
 /**
  * Turns on predicted branch probabilities, {@link CrucibleStaticProfilePolicy}, for a build that
@@ -119,11 +122,34 @@ public final class CrucibleStaticProfileFeature implements InternalFeature {
         }
     }
 
+    /** The layouter that orders the code section by the adopted startup order, or null. */
+    private CrucibleCodeSectionLayouter layouter;
+
+    @Override
+    public void beforeAnalysis(BeforeAnalysisAccess access) {
+        /*
+         * Registered before CodeLayoutOptimizationFeature.beforeCompilation, which installs the
+         * community edition's alphabetical layouter only when nothing has claimed the slot. A
+         * startup touches a few thousand methods spread over the whole code section, and the kernel
+         * maps a 64 KB block of code around every page a startup faults, so laid out by name a
+         * Quarkus service keeps 2.6 times the code it ran resident. The recordings built into the
+         * builder say in which order other programs' startups first entered the methods of the
+         * class library and the frameworks; those methods go first in that order.
+         */
+        if (CrucibleOptions.CrucibleAdoptedStartupLayout.getValue() && adopted != null && adopted.hasStartupOrder() && !ImageSingletons.contains(CodeSectionLayouter.class)) {
+            layouter = new CrucibleCodeSectionLayouter(adopted, true);
+            ImageSingletons.add(CodeSectionLayouter.class, layouter);
+        }
+    }
+
     @Override
     public void afterCompilation(AfterCompilationAccess access) {
         if (adopted != null) {
             System.out.println("Crucible: " + CrucibleAdoptedProfilePolicy.ADOPTED.get() + " branches of the class library and common frameworks given the probabilities recorded for them in other programs; " +
                             CrucibleAdoptedProfilePolicy.LOOP_EXITS_LEFT.get() + " that leave a loop left as they were.");
+        }
+        if (layouter != null) {
+            System.out.println(layouter.summary());
         }
         if (throwPathsEnabled()) {
             System.out.println("Crucible: " + CrucibleThrowPathPolicy.GIVEN.get() + " branches with a side that throws or makes an exception taken to rarely take it.");
