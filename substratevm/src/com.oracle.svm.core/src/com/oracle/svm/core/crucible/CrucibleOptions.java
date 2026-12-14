@@ -175,7 +175,7 @@ public final class CrucibleOptions {
 
     @Option(help = "Call the statically linked zlib directly from java.util.zip's Inflater, Deflater, CRC32 and Adler32 on the arrays' memory, instead of through JNI, " +
                     "which enters and leaves the isolate and pins the arrays on every call; a stream read or written a byte at a time pays that per byte.", type = OptionType.User)//
-    public static final HostedOptionKey<Boolean> CrucibleDirectZlib = new HostedOptionKey<>(false);
+    public static final HostedOptionKey<Boolean> CrucibleDirectZlib = new HostedOptionKey<>(true);
 
     @Option(help = "Share of the recorded work below which a method entered only a few times counts as cold.", type = OptionType.Expert)//
     public static final HostedOptionKey<Double> CrucibleColdMaximumWorkShare = new HostedOptionKey<>(0.00001);
@@ -308,7 +308,7 @@ public final class CrucibleOptions {
 
     @Option(help = "Without a profile, lay the code section out in the order the recordings built into the builder first entered the methods of the class library and the frameworks, " +
                     "the other methods after them by name, so that a startup touches fewer pages of code.", type = OptionType.User)//
-    public static final HostedOptionKey<Boolean> CrucibleAdoptedStartupLayout = new HostedOptionKey<>(false);
+    public static final HostedOptionKey<Boolean> CrucibleAdoptedStartupLayout = new HostedOptionKey<>(true);
 
     @Option(help = "Without a profile, give branches the probabilities a model trained on recorded runs of other programs predicts for them.", type = OptionType.Expert)//
     public static final HostedOptionKey<Boolean> CrucibleStaticProfile = new HostedOptionKey<>(false);
