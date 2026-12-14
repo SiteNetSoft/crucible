@@ -29,6 +29,7 @@
 #   --no-samples    stop after the counted profile: one run and two builds instead of two and three
 #   --level LEVEL   optimization level for the images that are built (default 3)
 #   --run-timeout S stop the workload with SIGTERM after S seconds, for one that does not end by itself
+#   --min-samples N use the sampled stacks only if the sampled run took at least N samples (default 1: any)
 #
 # In a CrucibleVM distribution the script uses the native-image next to it; in the source tree it builds with mx.
 # CRUCIBLE_HOME, set to a distribution, chooses that one.
@@ -37,13 +38,14 @@ set -euo pipefail
 
 usage() { sed -n '/^# Builds/,/^set -euo/p' "$0" | sed 's/^# \{0,1\}//; /^set -euo/d'; exit "${1:-1}"; }
 
-NAME=""; RUN=""; SAMPLES=1; LEVEL=3; MIN_SAMPLES=500; RUN_TIMEOUT=""
+NAME=""; RUN=""; SAMPLES=1; LEVEL=3; MIN_SAMPLES=1; RUN_TIMEOUT=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --name) NAME="$2"; shift 2 ;;
         --run) RUN="$2"; shift 2 ;;
         --no-samples) SAMPLES=0; shift ;;
         --level) LEVEL="$2"; shift 2 ;;
+        --min-samples) MIN_SAMPLES="$2"; shift 2 ;;
         --run-timeout) RUN_TIMEOUT="$2"; shift 2 ;;
         -h|--help) usage 0 ;;
         --) shift; break ;;
@@ -134,11 +136,15 @@ if [ "$SAMPLES" = 1 ]; then
     "$JFR" print --json --stack-depth 64 --events jdk.ExecutionSample "$WD/run.jfr" > "$WD/samples.json"
     SAMPLED=$(python3 "$REPO/crucible/samples/jfr-to-samples.py" "$PROFILE" "$WD/samples.json" "$WD/profile-with-stacks.json")
     echo "$SAMPLED"
-    # A profile with stacks lets them decide which methods are hot; a few hundred samples cannot.
-    if [ "$(echo "$SAMPLED" | grep -oE '^[0-9]+' | head -1)" -ge "$MIN_SAMPLES" ]; then
+    # A profile with stacks lets them decide which methods are hot. Few samples still help: on eighteen programs whose workloads took
+    # 4 to 475 samples, the stacks made the image 0.8% faster over all and never more than 1.5% slower (2026-12-14); the script once
+    # required 500, which left most short programs on the counts alone.
+    N=$(echo "$SAMPLED" | grep -oE '^[0-9]+' | head -1)
+    if [ "${N:-0}" -ge "$MIN_SAMPLES" ] && [ "${N:-0}" -gt 0 ]; then
         PROFILE="$WD/profile-with-stacks.json"
+        [ "$N" -ge 500 ] || echo "pgo.sh: only $N samples; a longer workload (a sample is taken every 10 to 20 ms of running) would place the time more surely" >&2
     else
-        echo "pgo.sh: fewer than $MIN_SAMPLES samples, so the image is built from the counts alone; a longer workload (a sample is taken every 10 to 20 ms of running) would give the stacks" >&2
+        echo "pgo.sh: ${N:-0} samples, fewer than $MIN_SAMPLES, so the image is built from the counts alone" >&2
     fi
 fi
 
