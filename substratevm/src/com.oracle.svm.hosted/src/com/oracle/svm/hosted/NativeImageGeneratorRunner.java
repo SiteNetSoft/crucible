@@ -48,7 +48,6 @@ import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.c.function.CEntryPoint;
@@ -76,7 +75,6 @@ import com.oracle.svm.hosted.image.AbstractImage.NativeImageKind;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.hosted.option.HostedOptionParser;
 import com.oracle.svm.shared.option.HostedOptionKey;
-import com.oracle.svm.shared.option.LocatableMultiOptionValue;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.singletons.ImageSingletonsSupportImpl;
 import com.oracle.svm.shared.util.ClassUtil;
@@ -88,7 +86,6 @@ import com.oracle.svm.util.HostedModuleSupport;
 
 import jdk.graal.compiler.annotation.AnnotationValue;
 import jdk.graal.compiler.options.OptionDescriptors;
-import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.vmaccess.InvocationException;
 import jdk.graal.compiler.vmaccess.VMAccess;
@@ -163,6 +160,8 @@ public class NativeImageGeneratorRunner {
                             throw new RuntimeException();
                         }
                     } catch (Exception e) {
+                        e.printStackTrace(System.out);
+                        System.out.flush();
                         System.exit(ExitStatus.WATCHDOG_EXIT.getValue());
                     }
                 }
@@ -315,7 +314,11 @@ public class NativeImageGeneratorRunner {
         }
     }
 
-    private static VMAccess getVmAccess(VMAccess.Builder builder, String[] classpath, String[] modulepath, HostedOptionParser parser) {
+    private static VMAccess getVmAccess(VMAccess.Builder builder, String[] classpath, String[] originalModulePath, OptionValues options) {
+        boolean jvmciGuestEnabled = SubstrateOptions.EnableJVMCIGuest.getValue(options);
+
+        final String[] modulepath = filterModulePath(originalModulePath, jvmciGuestEnabled, builder.isFullyIsolated());
+
         builder.classPath(List.of(classpath));
         builder.modulePath(List.of(modulepath));
 
@@ -335,18 +338,38 @@ public class NativeImageGeneratorRunner {
 
             // Propagate --add-exports into the Espresso guest.
             // GR-73131 will make this non-Espresso specific.
-            EconomicMap<OptionKey<?>, Object> options = parser.getHostedValues();
-            @SuppressWarnings("unchecked")
-            List<String> addExports = new ArrayList<>(((LocatableMultiOptionValue<String>) options.get(NativeImageClassLoaderOptions.AddExports)).values());
+            List<String> addExports = NativeImageClassLoaderOptions.AddExports.getValue(options).values();
             addExports.add("java.base/jdk.internal.module=org.graalvm.nativeimage.shared");
             builder.vmOption("java.AddExports=" + String.join(File.pathSeparator, addExports));
 
-            // Guest version of -XX:+EnableJVMCI that is currently passed by
-            // the driver to the builder VM as part of the "graal compiler flags".
-            // See `mx_substratevm.py:compute_graal_compiler_flags_map`
-            builder.vmOption("java.EnableJVMCI=true");
+            if (jvmciGuestEnabled) {
+                // Guest version of -XX:+EnableJVMCI that is currently passed by
+                // the driver to the builder VM as part of the "graal compiler flags".
+                // See `mx_substratevm.py:compute_graal_compiler_flags_map`
+                builder.vmOption("java.EnableJVMCI=true");
+            }
         }
         return builder.build();
+    }
+
+    private static String[] filterModulePath(String[] originalModulePath, boolean jvmciGuestEnabled, boolean isFullyIsolated) {
+        if (!isFullyIsolated || jvmciGuestEnabled) {
+            // no filtering
+            return originalModulePath;
+        } else {
+            // filter out jvmci guest modules if JVMCI is not enabled
+            final String[] modulepath = Arrays.stream(originalModulePath).filter(s -> HostedModuleSupport.JVMCI_GUEST_JARS.stream().noneMatch(s::endsWith)).toArray(String[]::new);
+            int expectedRemovalCount = HostedModuleSupport.JVMCI_GUEST_JARS.size();
+            int actualRemovalCount = originalModulePath.length - modulepath.length;
+            if (actualRemovalCount != expectedRemovalCount) {
+                String expectedJars = HostedModuleSupport.JVMCI_GUEST_JARS.stream().sorted().collect(Collectors.joining("\n  "));
+                throw VMError.shouldNotReachHere(
+                                "Expected JVMCI guest modules to be removed from module path (expected removal count: %d, actual removal count: %d); " +
+                                                "expected JVMCI guest jars:\n  %s\nmodule path:\n  %s",
+                                expectedRemovalCount, actualRemovalCount, expectedJars, String.join("\n  ", originalModulePath));
+            }
+            return modulepath;
+        }
     }
 
     /**
@@ -386,8 +409,8 @@ public class NativeImageGeneratorRunner {
             builderOptionFilter = null;
         }
         NativeImageClassLoaderSupport nativeImageClassLoaderSupport = new NativeImageClassLoaderSupport(nativeImageSystemClassLoader.defaultSystemClassLoader, classpath, guestModulePath);
-        HostedOptionParser parser = nativeImageClassLoaderSupport.setupHostedOptionParser(arguments, builderOptionFilter);
-        VMAccess vmAccess = getVmAccess(vmAccessBuilder, classpath, modulepath, parser);
+        nativeImageClassLoaderSupport.setupHostedOptionParser(arguments, builderOptionFilter);
+        VMAccess vmAccess = getVmAccess(vmAccessBuilder, classpath, modulepath, nativeImageClassLoaderSupport.getParsedHostedOptions());
         GuestAccess.plantConfiguration(vmAccess);
         nativeImageClassLoaderSupport.setAnnotationExtractor(GuestAnnotationAccess.initializeBackends());
         nativeImageClassLoaderSupport.setupLibGraalClassLoader();
@@ -542,6 +565,8 @@ public class NativeImageGeneratorRunner {
             if (imageName.isEmpty()) {
                 throw UserError.abort("No output file name specified. Use '%s'", SubstrateOptionsParser.commandArgument(SubstrateOptions.Name, "<output-file>"));
             }
+            Path imageNamePath = Path.of(imageName);
+            assert imageNamePath.equals(imageNamePath.getFileName()) : "Expected a simple filename for -H:Name, got: " + imageName;
             try {
                 Map<ResolvedJavaMethod, CEntryPointData> entryPoints = new HashMap<>();
                 MainEntryPoint mainEntryPoint = null;

@@ -48,7 +48,6 @@ import java.util.function.Function;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
-import org.graalvm.collections.Pair;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.MissingForeignRegistrationError;
 import org.graalvm.nativeimage.Platform;
@@ -62,12 +61,12 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.ForeignSupport;
-import com.oracle.svm.core.FunctionPointerHolder;
+import com.oracle.svm.guest.staging.c.function.FunctionPointerHolder;
 import com.oracle.svm.core.MissingRegistrationUtils;
 import com.oracle.svm.core.OS;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.core.c.InvokeJavaFunctionPointer;
+import com.oracle.svm.guest.staging.c.function.InvokeJavaFunctionPointer;
 import com.oracle.svm.core.foreign.AbiUtils.TrampolineTemplate;
 import com.oracle.svm.core.foreign.phases.SubstrateOptimizeSharedArenaAccessPhase.OptimizeSharedArenaConfig;
 import com.oracle.svm.core.graal.code.PreparedSignature;
@@ -76,11 +75,14 @@ import com.oracle.svm.core.graal.code.SubstrateBackendWithAssembler;
 import com.oracle.svm.core.headers.LibC;
 import com.oracle.svm.core.headers.WindowsAPIs;
 import com.oracle.svm.core.image.DisallowedImageHeapObjects.DisallowedObjectReporter;
+import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport;
 import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport.ForeignDowncallPlan;
+import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport.ForeignUpcallData;
+import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport.ForeignUpcallPlan;
 import com.oracle.svm.core.methodhandles.Target_java_lang_invoke_BoundMethodHandle;
 import com.oracle.svm.core.snippets.SnippetRuntime;
-import com.oracle.svm.core.snippets.SubstrateForeignCallTarget;
+import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.guest.staging.util.ImageHeapMap;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.BuildPhaseProvider;
@@ -101,6 +103,7 @@ import jdk.graal.compiler.util.json.JsonWriter;
 import jdk.internal.foreign.MemorySessionImpl;
 import jdk.internal.foreign.abi.CapturableState;
 import jdk.internal.foreign.abi.LinkerOptions;
+import jdk.internal.foreign.abi.VMStorage;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -117,7 +120,7 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
 
     private final EconomicMap<NativeEntryPointInfo, FunctionPointerHolder> downcallStubs = ImageHeapMap.create("downcallStubs");
     private final EconomicMap<MethodType, FunctionPointerHolder> downcallStubInvokers = ImageHeapMap.create("downcallStubInvokers");
-    private final EconomicMap<Pair<DirectMethodHandleDesc, JavaEntryPointInfo>, FunctionPointerHolder> directUpcallStubs = ImageHeapMap.create("directUpcallStubs");
+    private final EconomicMap<DirectUpcallKey, FunctionPointerHolder> directUpcallStubs = ImageHeapMap.create("directUpcallStubs");
     private final EconomicMap<JavaEntryPointInfo, FunctionPointerHolder> upcallStubs = ImageHeapMap.create("upcallStubs");
     private final EconomicSet<ResolvedJavaType> neverAccessesSharedArenaTypes = EconomicSet.create();
     private final EconomicSet<ResolvedJavaMethod> neverAccessesSharedArenaMethods = EconomicSet.create();
@@ -157,13 +160,13 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
         abiUtils.generateTrampolineTemplate(backend, this.trampolineTemplate);
     }
 
-    @Fold
+    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
     public static boolean isLibcSupported() {
         VMError.guarantee(BuildPhaseProvider.isSetupFinished());
         return LibC.isSupported();
     }
 
-    @Fold
+    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
     public static boolean isWindowsApiSupported() {
         VMError.guarantee(BuildPhaseProvider.isSetupFinished());
         return WindowsAPIs.isSupported();
@@ -212,8 +215,8 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public boolean directUpcallStubExists(DirectMethodHandleDesc desc, JavaEntryPointInfo jep) {
-        return directUpcallStubs.containsKey(Pair.create(desc, jep));
+    public boolean directUpcallStubExists(DirectMethodHandleDesc desc, JavaEntryPointInfo jep, FunctionDescriptor functionDescriptor) {
+        return directUpcallStubs.containsKey(new DirectUpcallKey(desc, jep, functionDescriptor));
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -232,9 +235,17 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public boolean addDirectUpcallStubPointer(DirectMethodHandleDesc desc, JavaEntryPointInfo jep, CFunctionPointer ptr) {
-        var key = Pair.create(desc, jep);
+    public boolean addDirectUpcallStubPointer(DirectMethodHandleDesc desc, JavaEntryPointInfo jep, FunctionDescriptor functionDescriptor, CFunctionPointer ptr) {
+        var key = new DirectUpcallKey(desc, jep, functionDescriptor);
         return directUpcallStubs.putIfAbsent(key, new FunctionPointerHolder(ptr)) == null;
+    }
+
+    /*
+     * Direct stubs embed the argument bindings of their registered descriptor. The native calling
+     * convention alone does not distinguish bindings such as pointers with different target layouts.
+     * Function descriptors must have their layout names stripped, as in AbstractLinker.upcallStub.
+     */
+    private record DirectUpcallKey(DirectMethodHandleDesc target, JavaEntryPointInfo jep, FunctionDescriptor functionDescriptor) {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -280,14 +291,6 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
         return ensureDowncallStubInvokerCreated.apply(methodType);
     }
 
-    CFunctionPointer getUpcallStubPointer(JavaEntryPointInfo jep) {
-        FunctionPointerHolder holder = upcallStubs.get(jep);
-        if (holder == null) {
-            throw reportMissingUpcall(jep);
-        }
-        return holder.functionPointer;
-    }
-
     Pointer registerForUpcall(MethodHandle methodHandle, JavaEntryPointInfo jep) {
         if (!areFunctionCallsSupported()) {
             throw functionCallsUnsupported();
@@ -296,14 +299,29 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
          * Look up the upcall stub pointer first to avoid unnecessary allocation and synchronization
          * if it doesn't exist.
          */
-        CFunctionPointer upcallStubPointer = getUpcallStubPointer(jep);
+        FunctionPointerHolder holder = upcallStubs.get(jep);
+        CFunctionPointer upcallStubPointer;
+        Object runtimeArgument;
+        if (holder != null) {
+            upcallStubPointer = holder.functionPointer;
+            runtimeArgument = methodHandle;
+        } else if (InterpreterForeignFunctionsSupport.isAvailable()) {
+            upcallStubPointer = InterpreterForeignFunctionsSupport.singleton().getUpcallStubPointer();
+            VMError.guarantee(upcallStubPointer.isNonNull(), "Crema FFM upcall stub was not initialized");
+            runtimeArgument = new InterpreterUpcallData(methodHandle, createInterpreterUpcallPlan(abiUtils, jep));
+        } else {
+            throw reportMissingUpcall(jep);
+        }
         synchronized (trampolines) {
             if (currentTrampolineSet == null || !currentTrampolineSet.hasFreeTrampolines()) {
                 currentTrampolineSet = new TrampolineSet(trampolineTemplate);
                 trampolines.put(currentTrampolineSet.base().rawValue(), currentTrampolineSet);
             }
-            return currentTrampolineSet.assignTrampoline(methodHandle, upcallStubPointer);
+            return currentTrampolineSet.assignTrampoline(runtimeArgument, upcallStubPointer);
         }
+    }
+
+    private record InterpreterUpcallData(MethodHandle target, ForeignUpcallPlan plan) implements ForeignUpcallData {
     }
 
     /**
@@ -344,7 +362,7 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
         }
 
         JavaEntryPointInfo jep = AbiUtils.singleton().makeJavaEntryPoint(functionDescriptor, options);
-        FunctionPointerHolder functionPointerHolder = directUpcallStubs.get(Pair.create(desc, jep));
+        FunctionPointerHolder functionPointerHolder = directUpcallStubs.get(new DirectUpcallKey(desc, jep, functionDescriptor));
         if (functionPointerHolder == null) {
             return;
         }
@@ -531,6 +549,35 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
         return invoker.invoke(stub, args);
     }
 
+    static ForeignUpcallPlan createInterpreterUpcallPlan(AbiUtils abi, JavaEntryPointInfo jep) {
+        var storages = jep.parametersAssignment();
+        VMError.guarantee(storages.length == jep.handleType().parameterCount());
+
+        boolean hasReturnBuffer = false;
+        int[] preparedArgumentTypes = new int[storages.length];
+        for (int i = 0; i < storages.length; i++) {
+            JavaKind kind = JavaKind.fromJavaClass(jep.handleType().parameterType(i));
+            int preparedType = abi.toPreparedSignatureLocation(storages[i], kind, false, ArgumentAdaptation.NONE);
+            if (PreparedSignature.isStubLocation(preparedType)) {
+                VMError.guarantee(PreparedSignature.getStubLocation(preparedType) == PreparedSignature.STUB_LOCATION_RETURN_BUFFER && !hasReturnBuffer,
+                                "Unexpected stub location for a foreign upcall argument");
+                hasReturnBuffer = true;
+            }
+            preparedArgumentTypes[i] = preparedType;
+        }
+
+        VMError.guarantee(jep.buffersReturn() == hasReturnBuffer, "Unexpected foreign upcall return buffer");
+        if (hasReturnBuffer) {
+            VMError.guarantee(jep.returnBufferSize() <= ForeignUpcallPlan.MAX_RETURN_BUFFER_SIZE,
+                            "FFM upcall return buffer exceeds the universal interpreter stub capacity");
+        }
+
+        PreparedSignature signature = new PreparedSignature(JavaKind.fromJavaClass(jep.cMethodType().returnType()), preparedArgumentTypes,
+                        PreparedSignature.UNKNOWN_STACK_SIZE);
+        int[] preparedReturns = computePreparedReturns(abi, jep.returnAssignment(), jep.buffersReturn());
+        return new ForeignUpcallPlan(signature, preparedReturns);
+    }
+
     ForeignDowncallPlan createInterpreterDowncallPlan(NativeEntryPointInfo nep) {
         AbiUtils abi = abiUtils;
         var storages = nep.parametersAssignment();
@@ -596,15 +643,14 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
         PreparedSignature signature = new PreparedSignature(JavaKind.fromJavaClass(nep.methodType().returnType()),
                         preparedArgumentTypes, stackSize);
 
-        int[] preparedReturns = computePreparedReturns(abi, nep);
+        int[] preparedReturns = computePreparedReturns(abi, nep.returnsAssignment(), nep.needsReturnBuffer());
         return new ForeignDowncallPlan(signature, preparedReturns, nep.skipsTransition());
     }
 
-    private static int[] computePreparedReturns(AbiUtils abi, NativeEntryPointInfo nep) {
-        if (!nep.needsReturnBuffer()) {
+    private static int[] computePreparedReturns(AbiUtils abi, VMStorage[] returnStorages, boolean needsReturnBuffer) {
+        if (!needsReturnBuffer) {
             return null;
         }
-        var returnStorages = nep.returnsAssignment();
         VMError.guarantee(returnStorages.length > 1);
         int[] preparedReturns = new int[returnStorages.length];
         for (int i = 0; i < returnStorages.length; i++) {

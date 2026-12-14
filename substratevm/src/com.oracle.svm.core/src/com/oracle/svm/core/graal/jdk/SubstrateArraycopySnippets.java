@@ -34,8 +34,9 @@ import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.JavaMemoryUtil;
-import com.oracle.svm.core.config.ObjectLayout;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.graal.snippets.SubstrateTemplates;
@@ -44,7 +45,7 @@ import com.oracle.svm.core.hub.LayoutEncoding;
 import com.oracle.svm.core.hub.DynamicHubIntrinsics;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
-import com.oracle.svm.core.snippets.SubstrateForeignCallTarget;
+import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.core.util.ArrayUtil;
 import com.oracle.svm.shared.Uninterruptible;
 
@@ -241,12 +242,12 @@ public final class SubstrateArraycopySnippets extends SubstrateTemplates impleme
 
     @Fold
     static int arrayBaseOffset(JavaKind kind) {
-        return ObjectLayout.singleton().getArrayBaseOffset(kind);
+        return ObjectLayoutCompilerSupport.getArrayBaseOffset(ObjectLayout.singleton(), kind);
     }
 
     @Fold
     static int arrayIndexShift(JavaKind kind) {
-        return ObjectLayout.singleton().getArrayIndexShift(kind);
+        return ObjectLayoutCompilerSupport.getArrayIndexShift(ObjectLayout.singleton(), kind);
     }
 
     @SubstrateForeignCallTarget(stubCallingConvention = false, fullyUninterruptible = true)

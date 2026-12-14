@@ -26,13 +26,16 @@ package com.oracle.svm.hosted.imagelayer;
 
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.DYNAMIC_HUB;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.ENUM;
+import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.METHOD_TYPE;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.STRING;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.UNDEFINED_CONSTANT_ID;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.UNDEFINED_FIELD_INDEX;
 import static com.oracle.svm.hosted.imagelayer.SnapshotWriters.initInts;
 import static com.oracle.svm.hosted.imagelayer.SnapshotWriters.initSortedArray;
 
+import java.lang.invoke.MethodType;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -63,9 +66,10 @@ import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.graal.pointsto.util.AnalysisFuture;
 import com.oracle.svm.core.annotate.Delete;
 import com.oracle.svm.core.graal.code.CGlobalDataBasePointer;
-import com.oracle.svm.core.meta.MethodOffset;
-import com.oracle.svm.core.meta.MethodPointer;
-import com.oracle.svm.core.meta.MethodRef;
+import com.oracle.svm.guest.staging.meta.MethodOffset;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
+import com.oracle.svm.guest.staging.meta.MethodRef;
+import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
 import com.oracle.svm.hosted.ameta.FieldValueInterceptionSupport;
 import com.oracle.svm.hosted.annotation.CustomSubstitutionType;
@@ -74,6 +78,7 @@ import com.oracle.svm.hosted.image.NativeImageHeap;
 import com.oracle.svm.hosted.image.NativeImageHeap.ObjectInfo;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.PatchedWordConstant;
+import com.oracle.svm.hosted.reflect.proxy.ProxyRenamingSubstitutionProcessor;
 import com.oracle.svm.hosted.snapshot.c.CEntryPointLiteralReferenceData;
 import com.oracle.svm.hosted.snapshot.constant.ConstantReferenceData;
 import com.oracle.svm.hosted.snapshot.constant.PersistedConstantData;
@@ -81,11 +86,14 @@ import com.oracle.svm.hosted.snapshot.constant.PersistedConstantData.ObjectValue
 import com.oracle.svm.hosted.snapshot.constant.RelinkingData;
 import com.oracle.svm.hosted.snapshot.constant.RelinkingData.EnumConstant;
 import com.oracle.svm.hosted.snapshot.constant.RelinkingData.FieldConstant;
+import com.oracle.svm.hosted.snapshot.constant.RelinkingData.MethodTypeConstant;
 import com.oracle.svm.hosted.snapshot.constant.RelinkingData.StringConstant;
 import com.oracle.svm.hosted.snapshot.layer.SharedLayerSnapshotData;
 import com.oracle.svm.hosted.snapshot.util.SnapshotStructList;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
@@ -98,10 +106,19 @@ final class SVMImageConstantSnapshotWriter {
     private final NativeImageHeap nativeImageHeap;
     private final AnalysisUniverse aUniverse;
     private final IdentityHashMap<String, String> internedStringsIdentityMap;
+    private final GuestAccess guestAccess;
+    private final ResolvedJavaMethod classGetClassLoader;
+    private final ResolvedJavaMethod classLoaderGetName;
+    private final Map<ClassIdentity, Integer> classIdentityHashCodes = new HashMap<>();
     private Map<ImageHeapConstant, ConstantParent> constantsMap;
+    private boolean constantsWritten;
 
     private record ConstantParent(int constantId, int index) {
-        static ConstantParent NONE = new ConstantParent(UNDEFINED_CONSTANT_ID, UNDEFINED_FIELD_INDEX);
+        static final ConstantParent NONE = new ConstantParent(UNDEFINED_CONSTANT_ID, UNDEFINED_FIELD_INDEX);
+        static final ConstantParent UNMATERIALIZED = new ConstantParent(UNDEFINED_CONSTANT_ID, UNDEFINED_FIELD_INDEX);
+    }
+
+    private record ClassIdentity(String loaderName, String className) {
     }
 
     SVMImageConstantSnapshotWriter(SVMImageLayerSnapshotUtil imageLayerSnapshotUtil, NativeImageHeap nativeImageHeap, AnalysisUniverse aUniverse,
@@ -110,12 +127,15 @@ final class SVMImageConstantSnapshotWriter {
         this.nativeImageHeap = nativeImageHeap;
         this.aUniverse = aUniverse;
         this.internedStringsIdentityMap = internedStringsIdentityMap;
+        this.guestAccess = GuestAccess.get();
+        this.classGetClassLoader = guestAccess.lookupMethod(guestAccess.elements.java_lang_Class, "getClassLoader");
+        this.classLoaderGetName = guestAccess.lookupMethod(guestAccess.lookupBootClassLoaderType("java.lang.ClassLoader"), "getName");
     }
 
-    void collectConstants(ImageHeap imageHeap) {
+    void collectConstants(ImageHeap imageHeap, Collection<ImageHeapConstant> constantsToPersist) {
         List<ImageHeapConstant> constantsToScan = new ArrayList<>();
         imageHeap.getReachableObjects().values().forEach(constantsToScan::addAll);
-        constantsMap = HashMap.newHashMap(constantsToScan.size());
+        constantsMap = HashMap.newHashMap(constantsToScan.size() + constantsToPersist.size());
         constantsToScan.forEach(c -> constantsMap.put(c, ConstantParent.NONE));
         /*
          * Some child constants of reachable constants are not reachable because they are only used
@@ -126,6 +146,8 @@ final class SVMImageConstantSnapshotWriter {
             constantsToScan.forEach(con -> scanConstantReferencedObjects(con, discoveredConstants));
             constantsToScan = discoveredConstants;
         }
+        /* Preserve full data for constants already found by the normal scan. */
+        constantsToPersist.forEach(constant -> constantsMap.putIfAbsent(constant, ConstantParent.UNMATERIALIZED));
     }
 
     void writeConstants(SharedLayerSnapshotData.Writer snapshotWriter) {
@@ -137,6 +159,15 @@ final class SVMImageConstantSnapshotWriter {
         initSortedArray(snapshotWriter::initConstants, constantsToPersist,
                         (entry, builderSupplier) -> persistConstant(entry.getKey(), entry.getValue(), builderSupplier.get(), constantsToRelink));
         initInts(snapshotWriter::initConstantsToRelink, constantsToRelink.stream().mapToInt(i -> i).sorted());
+        constantsWritten = true;
+    }
+
+    List<WriteLayerArchiveSupport.ClassIdentityHashCode> getClassIdentityHashCodes() {
+        assert constantsWritten : "Class identity hash codes are collected while writing constants";
+        return classIdentityHashCodes.entrySet().stream()
+                        .sorted(Map.Entry.comparingByKey(Comparator.comparing(ClassIdentity::loaderName).thenComparing(ClassIdentity::className)))
+                        .map(entry -> new WriteLayerArchiveSupport.ClassIdentityHashCode(entry.getValue(), entry.getKey().loaderName(), entry.getKey().className()))
+                        .toList();
     }
 
     void writeConstant(JavaConstant constant, ConstantReferenceData.Writer builder) {
@@ -161,16 +192,25 @@ final class SVMImageConstantSnapshotWriter {
         ConstantReflectionProvider constantReflection = aUniverse.getBigbang().getConstantReflectionProvider();
         int identityHashCode = constantReflection.identityHashCode(imageHeapConstant);
         builder.setIdentityHashCode(identityHashCode);
+        boolean unmaterialized = parent == ConstantParent.UNMATERIALIZED;
 
         switch (imageHeapConstant) {
             case ImageHeapInstance imageHeapInstance -> {
                 builder.initObject().setInstance();
-                persistConstantObjectData(builder.getObject(), imageHeapInstance::getFieldValue, imageHeapInstance.getFieldValuesSize());
-                persistConstantRelinkingInfo(builder, imageHeapConstant, constantsToRelink, aUniverse.getBigbang());
+                if (unmaterialized) {
+                    persistUnmaterializedObjectData(builder.getObject(), imageHeapInstance.getType().getInstanceFields(true).length);
+                } else {
+                    persistConstantObjectData(builder.getObject(), imageHeapInstance::getFieldValue, imageHeapInstance.getFieldValuesSize());
+                }
+                persistConstantRelinkingInfo(builder, imageHeapConstant, constantsToRelink, aUniverse.getBigbang(), identityHashCode);
             }
             case ImageHeapObjectArray imageHeapObjectArray -> {
                 builder.initObject().setObjectArray();
-                persistConstantObjectData(builder.getObject(), imageHeapObjectArray::getElement, imageHeapObjectArray.getLength());
+                if (unmaterialized) {
+                    persistUnmaterializedObjectData(builder.getObject(), imageHeapObjectArray.getLength());
+                } else {
+                    persistConstantObjectData(builder.getObject(), imageHeapObjectArray::getElement, imageHeapObjectArray.getLength());
+                }
             }
             case ImageHeapPrimitiveArray imageHeapPrimitiveArray ->
                 SnapshotPrimitiveArrays.write(builder.initPrimitiveData(), imageHeapPrimitiveArray.getType().getComponentType().getJavaKind(), imageHeapPrimitiveArray.getArray());
@@ -179,14 +219,21 @@ final class SVMImageConstantSnapshotWriter {
             default -> throw AnalysisError.shouldNotReachHere("Unexpected constant type " + imageHeapConstant);
         }
 
-        if (!constantsToRelink.contains(id) && parent != ConstantParent.NONE) {
+        if (!constantsToRelink.contains(id) && parent != ConstantParent.NONE && parent != ConstantParent.UNMATERIALIZED) {
             builder.setParentConstantId(parent.constantId);
             assert parent.index != UNDEFINED_FIELD_INDEX : "Tried to persist child constant %s from parent constant %d, but got index %d".formatted(imageHeapConstant, parent.constantId, parent.index);
             builder.setParentIndex(parent.index);
         }
     }
 
-    private void persistConstantRelinkingInfo(PersistedConstantData.Writer builder, ImageHeapConstant imageHeapConstant, Set<Integer> constantsToRelink, BigBang bb) {
+    private static void persistUnmaterializedObjectData(ObjectValue.Writer builder, int size) {
+        SnapshotStructList.Writer<ConstantReferenceData.Writer> refsBuilder = builder.initData(size);
+        for (int i = 0; i < size; i++) {
+            refsBuilder.get(i).setNotMaterialized();
+        }
+    }
+
+    private void persistConstantRelinkingInfo(PersistedConstantData.Writer builder, ImageHeapConstant imageHeapConstant, Set<Integer> constantsToRelink, BigBang bb, int identityHashCode) {
         AnalysisType type = imageHeapConstant.getType();
         JavaConstant hostedObject = imageHeapConstant.getHostedObject();
         boolean simulated = hostedObject == null;
@@ -198,6 +245,7 @@ final class SVMImageConstantSnapshotWriter {
             if (aUniverse.lookup(DYNAMIC_HUB).equals(type)) {
                 AnalysisType constantType = (AnalysisType) bb.getConstantReflectionProvider().asJavaType(hostedObject);
                 relinkingBuilder.initClassConstant().setTypeId(constantType.getId());
+                recordClassIdentityHashCode(constantType, identityHashCode);
                 constantsToRelink.add(id);
                 tryStaticFinalFieldRelink = false;
             } else if (aUniverse.lookup(STRING).equals(type)) {
@@ -211,6 +259,19 @@ final class SVMImageConstantSnapshotWriter {
                     constantsToRelink.add(id);
                     tryStaticFinalFieldRelink = false;
                 }
+            } else if (aUniverse.lookup(METHOD_TYPE).equals(type)) {
+                MethodTypeConstant.Writer methodTypeBuilder = relinkingBuilder.initMethodTypeConstant();
+                MethodType methodType = bb.getSnippetReflectionProvider().asObject(MethodType.class, hostedObject);
+                AnalysisType returnType = bb.getMetaAccess().lookupJavaType(methodType.returnType());
+                methodTypeBuilder.setReturnTypeId(returnType.getId());
+                Class<?>[] parameterTypes = methodType.parameterArray();
+                var parameterTypeIdsBuilder = methodTypeBuilder.initParameterTypeIds(parameterTypes.length);
+                for (int i = 0; i < parameterTypes.length; i++) {
+                    AnalysisType parameterType = bb.getMetaAccess().lookupJavaType(parameterTypes[i]);
+                    parameterTypeIdsBuilder.set(i, parameterType.getId());
+                }
+                constantsToRelink.add(id);
+                tryStaticFinalFieldRelink = false;
             } else if (aUniverse.lookup(ENUM).isAssignableFrom(type)) {
                 EnumConstant.Writer enumBuilder = relinkingBuilder.initEnumConstant();
                 Enum<?> value = bb.getSnippetReflectionProvider().asObject(Enum.class, hostedObject);
@@ -228,6 +289,50 @@ final class SVMImageConstantSnapshotWriter {
                 }
             }
         }
+    }
+
+    private void recordClassIdentityHashCode(AnalysisType type, int identityHashCode) {
+        if (type.toJavaName(true).contains(SVMImageLayerSnapshotUtil.GENERATED_SERIALIZATION)) {
+            return;
+        }
+        AnalysisType componentType = type;
+        int arrayRank = 0;
+        while (componentType.isArray()) {
+            componentType = componentType.getComponentType();
+            arrayRank++;
+        }
+        if (componentType.isHidden()) {
+            /* The JVM computes stable hashes for hidden classes and their arrays. */
+            return;
+        }
+        String loaderName = classIdentityHashCodeLoaderName(type);
+        String className;
+        if (ProxyRenamingSubstitutionProcessor.isProxyType(componentType)) {
+            className = interfaceKey(componentType);
+            if (arrayRank != 0) {
+                className += "@array:" + arrayRank;
+            }
+        } else {
+            className = type.toClassName().replace('.', '/');
+        }
+        ClassIdentity key = new ClassIdentity(loaderName, className);
+        Integer previous = classIdentityHashCodes.putIfAbsent(key, identityHashCode);
+        VMError.guarantee(previous == null || previous == identityHashCode, "Classes with the same name and class-loader name have different identity hash codes: %s", key);
+    }
+
+    private String classIdentityHashCodeLoaderName(AnalysisType type) {
+        JavaConstant classConstant = guestAccess.getProviders().getConstantReflection().asJavaClass(OriginalClassProvider.getOriginalType(type));
+        JavaConstant classLoader = guestAccess.invoke(classGetClassLoader, classConstant);
+        if (classLoader.isNull()) {
+            return "bootstrap";
+        }
+        /* Match HotSpot's ClassLoaderData::loader_name(), including whitespace-only names. */
+        String name = guestAccess.asHostString(guestAccess.invoke(classLoaderGetName, classLoader));
+        return name == null || name.isEmpty() ? guestAccess.getProviders().getMetaAccess().lookupJavaType(classLoader).toClassName() : name;
+    }
+
+    private static String interfaceKey(AnalysisType type) {
+        return "@interfaces:" + String.join(";", Arrays.stream(type.getInterfaces()).map(AnalysisType::toJavaName).map(name -> name.replace('.', '/')).toList());
     }
 
     private boolean shouldRelinkConstant(ImageHeapConstant heapConstant) {
@@ -351,7 +456,7 @@ final class SVMImageConstantSnapshotWriter {
     }
 
     private static AnalysisMethod getRelocatableConstantMethod(MethodRef methodRef) {
-        ResolvedJavaMethod method = methodRef.getMethod();
+        ResolvedJavaMethod method = MethodRefSupport.getMethod(methodRef);
         if (method instanceof HostedMethod hostedMethod) {
             return hostedMethod.wrapped;
         } else {

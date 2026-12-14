@@ -54,9 +54,10 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
 import jdk.graal.compiler.debug.DebugContext;
-import jdk.graal.compiler.loop.phases.LoopPartialUnrollPhase;
+import jdk.graal.compiler.loop.phases.AggressivePartialUnrollPhase;
 import jdk.graal.compiler.loop.phases.LoopPeelingPhase;
 import jdk.graal.compiler.loop.phases.LoopUnswitchingPhase;
+import jdk.graal.compiler.loop.phases.SimpleLoopPartialUnrollPhase;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionValues;
@@ -162,7 +163,8 @@ public final class CrucibleHostedConfiguration extends HostedConfiguration {
                             suites.getHighTier().removeSubTypePhases(LoopUnswitchingPhase.class);
                             suites.getHighTier().removeSubTypePhases(CrucibleLoopRangeSplitPhase.class);
                             suites.getMidTier().removeSubTypePhases(CrucibleLoopRangeSplitPhase.class);
-                            suites.getMidTier().removeSubTypePhases(LoopPartialUnrollPhase.class);
+                            suites.getHighTier().removeSubTypePhases(AggressivePartialUnrollPhase.class);
+                            suites.getMidTier().removeSubTypePhases(SimpleLoopPartialUnrollPhase.class);
                             suites.getMidTier().removeSubTypePhases(LoopVectorizationPhase.class);
                             coldSuites = suites;
                         }

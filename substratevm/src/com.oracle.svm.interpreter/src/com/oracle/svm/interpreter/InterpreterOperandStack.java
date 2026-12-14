@@ -34,10 +34,10 @@ import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Long;
 import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Object;
 import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Short;
 import static com.oracle.svm.espresso.classfile.Constants.JVM_ArrayType_Void;
+import static jdk.graal.compiler.api.directives.GraalDirectives.uncheckedCast;
 
 import com.oracle.svm.interpreter.metadata.InterpreterUnresolvedSignature;
 import com.oracle.svm.shared.AlwaysInline;
-import com.oracle.svm.shared.NeverInline;
 
 import jdk.graal.compiler.api.directives.GraalDirectives;
 import jdk.internal.misc.Unsafe;
@@ -48,63 +48,67 @@ import jdk.vm.ci.meta.JavaKind;
  * operations required by the interpreter and owns the logical stack top, while primitive and
  * reference values remain stored directly in the frame supplied to each operation.
  *
- * In normal bytecode handlers, this overlay is expected to remain virtual and be expanded into its
- * {@link #top} field. Handlers therefore must not let it escape across calls that would force
- * materialization. At a frame-stack operation boundary, {@link #topForFrameStackOperation()}
- * exposes only the stack top to code that operates directly on the frame, and
- * {@link #applyFrameStackOperationDelta(int)} applies any resulting stack-slot delta. The
- * operation does not need to be outlined; the boundary prevents this overlay from being passed to
- * it and materialized.
- *
- * Frame-stack operations may create their own overlay to reuse these stack semantics. In that
- * context, remaining virtual is an optimization rather than a requirement of the abstraction.
- *
  * When a handler passes an operand to a call, it should peek the operand and pop it only after the
  * call returns. Updating {@link #top} before the call makes the derived {@code top - 1} value part
  * of the call's frame state. Keeping the canonical top across the call avoids that intermediate
  * frame-state value.
  */
-final class InterpreterOperandStack {
+class InterpreterOperandStack {
     private static final Unsafe UNSAFE = Unsafe.getUnsafe();
 
-    /** First stack slot above the operand stack. */
-    private long top;
+    /**
+     * Normal execution with all operands in the frame. {@link CachedInterpreterOperandStack} adds
+     * states for normal execution with cached primitive slots.
+     */
+    static final int STATE_NORMAL = 0;
+    /** Profiling execution with all operands in the frame and caching disabled. */
+    static final int STATE_PROFILING = 1;
+    /** Debugging execution with all operands in the frame and caching disabled. */
+    static final int STATE_DEBUGGING = 2;
 
+    /** First stack slot above the operand stack. */
+    long top;
+    /** Execution mode used to select the bytecode handler variant. */
+    int state = STATE_NORMAL;
+
+    @AlwaysInline("Expose the operand-stack overlay to escape analysis in interpreter entry")
     InterpreterOperandStack(long top) {
         this.top = top;
     }
 
+    @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
+    final int getState() {
+        return state;
+    }
+
+    @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
+    final void setState(int state) {
+        assert isValidState(state);
+        this.state = state;
+    }
+
+    /** Flushes cached operands to the frame, if any. */
+    void flushCache(@SuppressWarnings("unused") InterpreterFrame frame) {
+    }
+
+    /** Prepares the operand stack for dispatch to the next bytecode handler. */
+    void beforeDispatch() {
+    }
+
+    @AlwaysInline("Keep state validation from materializing the operand stack")
+    boolean isValidState(int candidateState) {
+        return candidateState >= STATE_NORMAL && candidateState <= STATE_DEBUGGING;
+    }
+
     /**
      * Returns the stack top for an operation that accesses operand-stack slots directly through
-     * the frame. Passing only the returned value across this boundary keeps this operand-stack
-     * overlay from being materialized. The operation does not need to be outlined.
+     * the frame.
      *
      * @return the first stack slot above the operand stack
      */
     @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
     long topForFrameStackOperation() {
         return top;
-    }
-
-    /**
-     * Applies the net operand-stack size change produced by a frame-stack operation.
-     *
-     * @param slotDelta the number of slots added by the operation, or a negative value for slots
-     *            removed by the operation
-     */
-    @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
-    void applyFrameStackOperationDelta(int slotDelta) {
-        top += slotDelta;
-    }
-
-    /**
-     * Returns the net operand-stack size change since {@code initialTop}.
-     *
-     * @param initialTop the stack top before the operations
-     */
-    @AlwaysInline("Keep InterpreterOperandStack access in the caller")
-    int slotDeltaFrom(long initialTop) {
-        return (int) (top - initialTop);
     }
 
     @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
@@ -114,7 +118,7 @@ final class InterpreterOperandStack {
     }
 
     @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
-    void pushFloat(InterpreterFrame frame, float value) {
+    final void pushFloat(InterpreterFrame frame, float value) {
         pushInt(frame, Float.floatToRawIntBits(value));
     }
 
@@ -125,15 +129,20 @@ final class InterpreterOperandStack {
     }
 
     @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
-    void pushDouble(InterpreterFrame frame, double value) {
-        frame.setStackDouble(top, value);
-        top += 2;
+    final void pushDouble(InterpreterFrame frame, double value) {
+        pushLong(frame, Double.doubleToRawLongBits(value));
     }
 
     @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
     void pushObject(InterpreterFrame frame, Object value) {
         frame.setReference(top, 0, value);
         top++;
+    }
+
+    /** Replaces the top operand with a reference without changing the stack height. */
+    @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
+    final void replaceTopObject(InterpreterFrame frame, Object value) {
+        frame.setReference(top, -1, value);
     }
 
     @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
@@ -148,6 +157,16 @@ final class InterpreterOperandStack {
         int value = (int) frame.getPrimitive(top, -1);
         top--;
         return value;
+    }
+
+    /** Pops ints into the destination from last to first, preserving their stack order. */
+    @AlwaysInline("Keep bulk int pops in bytecode-handler stubs")
+    void popInts(InterpreterFrame frame, int[] values) {
+        // Only primitive operands are popped here; reference slots are unchanged, so stack
+        // walking remains safe even if oop maps are later computed lazily from the bytecode state.
+        for (int i = values.length - 1; i >= 0; --i) {
+            values[i] = popInt(frame);
+        }
     }
 
     @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
@@ -165,7 +184,7 @@ final class InterpreterOperandStack {
     }
 
     @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
-    double popDouble(InterpreterFrame frame) {
+    final double popDouble(InterpreterFrame frame) {
         return Double.longBitsToDouble(popLong(frame));
     }
 
@@ -194,16 +213,16 @@ final class InterpreterOperandStack {
     }
 
     @AlwaysInline("Keep invocation return stack transitions in bytecode-handler stubs")
-    void pushBasicType(InterpreterFrame frame, Object value, int basicType) {
+    final void pushBasicType(InterpreterFrame frame, Object value, int basicType) {
         switch (basicType) {
-            case JVM_ArrayType_Boolean -> pushInt(frame, (boolean) value ? 1 : 0);
-            case JVM_ArrayType_Byte -> pushInt(frame, (byte) value);
-            case JVM_ArrayType_Short -> pushInt(frame, (short) value);
-            case JVM_ArrayType_Char -> pushInt(frame, (char) value);
-            case JVM_ArrayType_Int -> pushInt(frame, (int) value);
-            case JVM_ArrayType_Float -> pushFloat(frame, (float) value);
-            case JVM_ArrayType_Long -> pushLong(frame, (long) value);
-            case JVM_ArrayType_Double -> pushDouble(frame, (double) value);
+            case JVM_ArrayType_Boolean -> pushInt(frame, uncheckedCast(value, Boolean.class) ? 1 : 0);
+            case JVM_ArrayType_Byte -> pushInt(frame, uncheckedCast(value, Byte.class));
+            case JVM_ArrayType_Short -> pushInt(frame, uncheckedCast(value, Short.class));
+            case JVM_ArrayType_Char -> pushInt(frame, uncheckedCast(value, Character.class));
+            case JVM_ArrayType_Int -> pushInt(frame, uncheckedCast(value, Integer.class));
+            case JVM_ArrayType_Float -> pushFloat(frame, uncheckedCast(value, Float.class));
+            case JVM_ArrayType_Long -> pushLong(frame, uncheckedCast(value, Long.class));
+            case JVM_ArrayType_Double -> pushDouble(frame, uncheckedCast(value, Double.class));
             case JVM_ArrayType_Object -> pushObject(frame, value);
             case JVM_ArrayType_Void -> {
             }
@@ -212,37 +231,47 @@ final class InterpreterOperandStack {
     }
 
     @AlwaysInline("Keep invocation argument stack transitions in bytecode-handler stubs")
-    Object[] popArguments(InterpreterFrame frame, byte[] argumentKinds, int argumentCount, Object appendix) {
-        Object[] arguments = allocateArguments(argumentCount);
-        long argumentIndex = argumentCount - 1L;
-        if (appendix != null) {
+    final void popArguments(InterpreterFrame frame, byte[] argumentKinds, Object[] arguments, Object appendix) {
+        InterpreterUtil.guarantee(argumentKinds != null);
+        // Subtract before widening to avoid retaining a long copy of the allocation length.
+        long argumentIndex = arguments.length - 1;
+        if (GraalDirectives.injectBranchProbability(GraalDirectives.SLOWPATH_PROBABILITY, appendix != null)) {
             assert UNSAFE.getByte(argumentKinds, Unsafe.ARRAY_BYTE_BASE_OFFSET + argumentIndex * Unsafe.ARRAY_BYTE_INDEX_SCALE) == JVM_ArrayType_Object;
             UNSAFE.putReference(arguments, Unsafe.ARRAY_OBJECT_BASE_OFFSET + argumentIndex * Unsafe.ARRAY_OBJECT_INDEX_SCALE, appendix);
             argumentIndex--;
         }
-        for (; GraalDirectives.injectBranchProbability(GraalDirectives.UNLIKELY_PROBABILITY, argumentIndex >= 0); argumentIndex--) {
-            int basicType = UNSAFE.getByte(argumentKinds, Unsafe.ARRAY_BYTE_BASE_OFFSET + argumentIndex * Unsafe.ARRAY_BYTE_INDEX_SCALE);
-            Object value = popBasicType(frame, basicType);
-            UNSAFE.putReference(arguments, Unsafe.ARRAY_OBJECT_BASE_OFFSET + argumentIndex * Unsafe.ARRAY_OBJECT_INDEX_SCALE, value);
-        }
-        return arguments;
+        popArguments(frame, argumentKinds, arguments, argumentIndex);
     }
 
     @AlwaysInline("Keep invocation argument stack transitions in bytecode-handler stubs")
-    private Object popKind(InterpreterFrame frame, JavaKind kind) {
+    void popArguments(InterpreterFrame frame, byte[] argumentKinds, Object[] arguments, long initialArgumentIndex) {
+        long argumentIndex = initialArgumentIndex;
+        for (; GraalDirectives.injectBranchProbability(GraalDirectives.LIKELY_PROBABILITY, argumentIndex >= 0); argumentIndex--) {
+            popArgument(frame, argumentKinds, arguments, argumentIndex);
+        }
+    }
+
+    @AlwaysInline("Keep invocation argument stack transitions in bytecode-handler stubs")
+    final void popArgument(InterpreterFrame frame, byte[] argumentKinds, Object[] arguments, long argumentIndex) {
+        int basicType = UNSAFE.getByte(argumentKinds, Unsafe.ARRAY_BYTE_BASE_OFFSET + argumentIndex * Unsafe.ARRAY_BYTE_INDEX_SCALE);
+        Object value = popBasicType(frame, basicType);
+        UNSAFE.putReference(arguments, Unsafe.ARRAY_OBJECT_BASE_OFFSET + argumentIndex * Unsafe.ARRAY_OBJECT_INDEX_SCALE, value);
+    }
+
+    @AlwaysInline("Keep invocation argument stack transitions in bytecode-handler stubs")
+    final Object popKind(InterpreterFrame frame, JavaKind kind) {
         return popBasicType(frame, kind.getBasicType());
     }
 
     @AlwaysInline("Keep invocation return stack transitions in bytecode-handler stubs")
-    void pushKind(InterpreterFrame frame, Object value, JavaKind kind) {
+    final void pushKind(InterpreterFrame frame, Object value, JavaKind kind) {
         pushBasicType(frame, value, kind.getBasicType());
     }
 
-    @AlwaysInline("Keep materialized invocation argument stack transitions together")
-    Object[] popArgumentsWithAppendix(InterpreterFrame frame, boolean hasReceiver, InterpreterUnresolvedSignature signature, Object appendix) {
+    @AlwaysInline("Keep invocation argument stack transitions together")
+    void popArgumentsWithAppendix(InterpreterFrame frame, boolean hasReceiver, InterpreterUnresolvedSignature signature, Object[] arguments, Object appendix) {
         int argumentCount = signature.getParameterCount(false);
         int receiverCount = hasReceiver ? 1 : 0;
-        Object[] arguments = allocateArguments(argumentCount + receiverCount);
 
         int lastStackArgument = argumentCount - 1;
         assert signature.getParameterKind(lastStackArgument) == JavaKind.Object;
@@ -254,16 +283,10 @@ final class InterpreterOperandStack {
         if (hasReceiver) {
             arguments[0] = popObject(frame);
         }
-        return arguments;
-    }
-
-    @NeverInline("Keep invocation argument array allocation out of bytecode-handler stubs")
-    private static Object[] allocateArguments(int argumentCount) {
-        return new Object[argumentCount];
     }
 
     @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
-    void pop1(InterpreterFrame frame) {
+    final void pop1(InterpreterFrame frame) {
         pop1(frame, true);
     }
 
@@ -276,7 +299,7 @@ final class InterpreterOperandStack {
     }
 
     @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
-    void pop2(InterpreterFrame frame) {
+    final void pop2(InterpreterFrame frame) {
         pop2(frame, true);
     }
 
@@ -305,8 +328,8 @@ final class InterpreterOperandStack {
     }
 
     @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
-    double peekDouble(InterpreterFrame frame, long offset) {
-        return Double.longBitsToDouble(frame.getPrimitive(top, offset));
+    final double peekDouble(InterpreterFrame frame, long offset) {
+        return Double.longBitsToDouble(peekLong(frame, offset));
     }
 
     @AlwaysInline("Keep InterpreterOperandStack virtual-expanded")
@@ -314,8 +337,8 @@ final class InterpreterOperandStack {
         return frame.getReference(top, offset);
     }
 
-    @AlwaysInline("Keep cached return values in the interpreter root")
-    Object peekKindAsObject(InterpreterFrame frame, JavaKind kind) {
+    @AlwaysInline("Keep return value reads in the interpreter root")
+    final Object peekKindAsObject(InterpreterFrame frame, JavaKind kind) {
         // @formatter:off
         return switch (kind) {
             case Boolean -> (peekInt(frame, -1) & 1) != 0;

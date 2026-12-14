@@ -69,11 +69,13 @@ import com.oracle.svm.core.heap.RestrictHeapAccessCallees;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
-import com.oracle.svm.core.meta.MethodRef;
+import com.oracle.svm.guest.staging.meta.MethodRef;
+import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.meta.SubstrateMethodOffsetConstant;
 import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
 import com.oracle.svm.core.util.InterruptImageBuilding;
 import com.oracle.svm.hosted.FeatureHandler;
+import com.oracle.svm.hosted.HostedConfiguration;
 import com.oracle.svm.hosted.NativeImageGenerator;
 import com.oracle.svm.hosted.NativeImageOptions;
 import com.oracle.svm.hosted.ProgressReporter;
@@ -99,7 +101,6 @@ import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.asm.Assembler;
-import jdk.graal.compiler.bytecode.BytecodeProvider;
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.GraalCompiler;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
@@ -110,6 +111,7 @@ import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.DebugContext.Description;
 import jdk.graal.compiler.debug.DebugDumpHandlersFactory;
+import jdk.graal.compiler.duplication.phases.simulation.TailCallDuplicationPhase;
 import jdk.graal.compiler.debug.GlobalMetrics;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.debug.Indent;
@@ -117,13 +119,18 @@ import jdk.graal.compiler.debug.TTY;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.graph.Node.NodeIntrinsic;
 import jdk.graal.compiler.lir.LIR;
+import jdk.graal.compiler.lir.alloc.lsra.LinearScan;
 import jdk.graal.compiler.lir.asm.CompilationResultBuilder;
 import jdk.graal.compiler.lir.asm.CompilationResultBuilderFactory;
 import jdk.graal.compiler.lir.asm.DataBuilder;
 import jdk.graal.compiler.lir.asm.FrameContext;
 import jdk.graal.compiler.lir.framemap.FrameMap;
 import jdk.graal.compiler.lir.phases.LIRSuites;
-import jdk.graal.compiler.loop.phases.LoopPartialUnrollPhase;
+import jdk.graal.compiler.core.phases.MidTier;
+import jdk.graal.compiler.loop.phases.AggressivePartialUnrollPhase;
+import jdk.graal.compiler.loop.phases.SimpleLoopPartialUnrollPhase;
+import jdk.graal.compiler.loop.phases.NonCountedStripMiningPhase;
+import jdk.graal.compiler.loop.phases.LoopRotationPhase;
 import jdk.graal.compiler.nodes.CallTargetNode;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.EncodedGraph;
@@ -147,6 +154,7 @@ import jdk.graal.compiler.phases.OptimisticOptimizations;
 import jdk.graal.compiler.phases.Phase;
 import jdk.graal.compiler.phases.PhaseSuite;
 import jdk.graal.compiler.phases.common.CanonicalizerPhase;
+import jdk.graal.compiler.phases.common.DominatorBasedGlobalValueNumberingPhase;
 import jdk.graal.compiler.phases.common.ExpandLogicPhase;
 import jdk.graal.compiler.phases.common.FixReadsPhase;
 import jdk.graal.compiler.phases.common.LoweringPhase;
@@ -156,6 +164,7 @@ import jdk.graal.compiler.phases.tiers.HighTierContext;
 import jdk.graal.compiler.phases.tiers.LowTierContext;
 import jdk.graal.compiler.phases.tiers.MidTierContext;
 import jdk.graal.compiler.phases.tiers.Suites;
+import jdk.graal.compiler.virtual.phases.ea.FinalPartialEscapePhase;
 import jdk.graal.compiler.phases.util.GraphOrder;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.replacements.PEGraphDecoder;
@@ -164,6 +173,7 @@ import jdk.graal.compiler.serviceprovider.GraalServices;
 import jdk.graal.compiler.vector.phases.LoopVectorizationPhase;
 import jdk.graal.compiler.vector.phases.VectorLoweringPhaseSuite;
 import jdk.graal.compiler.vector.replacements.VectorIntrinsics;
+import jdk.graal.compiler.virtual.phases.ea.FieldLoadRefreshPhase;
 import jdk.vm.ci.code.Register;
 import jdk.vm.ci.code.site.Call;
 import jdk.vm.ci.code.site.ConstantReference;
@@ -561,11 +571,24 @@ public class CompileQueue {
 
         Suites tunedSuites = suites.copy();
         PhaseSuite<MidTierContext> midTier = tunedSuites.getMidTier();
-        if (!GraalOptions.PartialUnroll.hasBeenSet(hostedOptions)) {
-            midTier.removeSubTypePhases(LoopPartialUnrollPhase.class);
+        boolean partialUnrollSet = GraalOptions.PartialUnroll.hasBeenSet(hostedOptions);
+        boolean aggressivePartialUnrollSet = AggressivePartialUnrollPhase.Options.AggressivePartialUnroll.hasBeenSet(hostedOptions);
+        if (!partialUnrollSet && !aggressivePartialUnrollSet) {
+            tunedSuites.getHighTier().removeSubTypePhases(AggressivePartialUnrollPhase.class);
+            midTier.removeSubTypePhases(AggressivePartialUnrollPhase.class);
+        }
+        boolean aggressivePartialUnrollEnabledExplicitly = aggressivePartialUnrollSet && AggressivePartialUnrollPhase.Options.AggressivePartialUnroll.getValue(hostedOptions);
+        if (!partialUnrollSet && !aggressivePartialUnrollEnabledExplicitly) {
+            midTier.removeSubTypePhases(SimpleLoopPartialUnrollPhase.class);
         }
         if (!LoopVectorizationPhase.Options.VectorizeLoops.hasBeenSet(hostedOptions)) {
             midTier.removeSubTypePhases(LoopVectorizationPhase.class);
+        }
+        if (!MidTier.Options.StripMineNonCountedLoops.hasBeenSet(hostedOptions)) {
+            midTier.removeSubTypePhases(NonCountedStripMiningPhase.class);
+        }
+        if (!LoopRotationPhase.Options.LoopRotation.hasBeenSet(hostedOptions)) {
+            midTier.removeSubTypePhases(LoopRotationPhase.class);
         }
         return tunedSuites;
     }
@@ -785,7 +808,7 @@ public class CompileQueue {
         }
 
         SubstrateForeignCallsProvider foreignCallsProvider = (SubstrateForeignCallsProvider) runtimeConfig.getProviders().getForeignCalls();
-        for (SubstrateForeignCallLinkage linkage : foreignCallsProvider.getForeignCalls().values()) {
+        for (SubstrateForeignCallLinkage linkage : foreignCallsProvider.getForeignCalls()) {
             HostedMethod method = (HostedMethod) linkage.getDescriptor().findMethod(runtimeConfig.getProviders().getMetaAccess());
             if (method.wrapped.isDirectRootMethod() && method.wrapped.isSimplyImplementationInvoked()) {
                 ensureParsed(method, null, new EntryPointReason());
@@ -882,7 +905,7 @@ public class CompileQueue {
         }
 
         @Override
-        protected EncodedGraph lookupEncodedGraph(ResolvedJavaMethod method, BytecodeProvider intrinsicBytecodeProvider) {
+        protected EncodedGraph lookupEncodedGraph(ResolvedJavaMethod method) {
             return ((HostedMethod) method).compilationInfo.getCompilationGraph().getEncodedGraph();
         }
 
@@ -941,7 +964,7 @@ public class CompileQueue {
         if (!inliningPotential) {
             return;
         }
-        var providers = runtimeConfig.lookupBackend(method).getProviders();
+        var providers = selectCompilationProviders(method, runtimeConfig);
         var graph = method.compilationInfo.createGraph(debug, getCustomizedOptions(method, debug), CompilationIdentifier.INVALID_COMPILATION_ID, false);
         try (var _ = debug.scope("InlineTrivial", graph, method, this)) {
             var inliningPlugin = new TrivialInliningPlugin();
@@ -1207,7 +1230,7 @@ public class CompileQueue {
                             ". Make sure you have used Graal annotation processors on the parent-project of the method's declaring class.");
         }
 
-        HostedProviders providers = (HostedProviders) config.lookupBackend(method).getProviders();
+        HostedProviders providers = selectCompilationProviders(method, config);
 
         StructuredGraph graph = graphTransplanter.transplantGraph(debug, method, reason);
         try (DebugContext.Scope _ = debug.scope("Parsing", graph, method, this)) {
@@ -1284,7 +1307,7 @@ public class CompileQueue {
 
     @SuppressWarnings("unused")
     protected void notifyBeforeEncode(HostedMethod method, StructuredGraph graph) {
-        HostedProviders providers = (HostedProviders) runtimeConfig.lookupBackend(method).getProviders();
+        HostedProviders providers = selectCompilationProviders(method, runtimeConfig);
         HighTierContext highTierContext = new HighTierContext(providers, null, CompileQueue.getOptimisticOpts());
 
         for (Policy policy : this.policies) {
@@ -1308,8 +1331,13 @@ public class CompileQueue {
         return false;
     }
 
-    protected OptionValues getCustomizedOptions(@SuppressWarnings("unused") HostedMethod method, DebugContext debug) {
+    protected OptionValues getCustomizedOptions(HostedMethod method, DebugContext debug) {
         OptionValues customizedOptions = debug.getOptions();
+        if (InterpreterSupport.isEnabled() && InterpreterSupport.singleton().isInterpreterBytecodeHandlerStub(method)) {
+            // Keep handler reads fixed and branch-local to avoid increasing register pressure.
+            customizedOptions = new OptionValues(customizedOptions, GraalOptions.OptFloatingReads, false, GraalOptions.OptDeduplicateReadsAcrossBranches, false,
+                            LinearScan.Options.LIROptLSRACallClobberAwareSpilling, true);
+        }
         if (omitPriorityInliningTuning()) {
             if (PriorityInliningPhase.Options.BaseTargetSpending.hasBeenSet(customizedOptions)) {
                 return customizedOptions;
@@ -1512,6 +1540,10 @@ public class CompileQueue {
         return doCompile(debug, method, new SubstrateHostedCompilationIdentifier(method), reason);
     }
 
+    private static HostedProviders selectCompilationProviders(HostedMethod method, RuntimeConfiguration config) {
+        return HostedConfiguration.instance().selectCompilationProviders(method, (HostedProviders) config.lookupBackend(method).getProviders());
+    }
+
     protected final CompilationResult doCompile(DebugContext debug, final HostedMethod method, CompilationIdentifier compilationIdentifier, CompileReason reason) {
         CompileFunction customFunction = method.compilationInfo.getCustomCompileFunction();
         if (customFunction != null) {
@@ -1605,10 +1637,23 @@ public class CompileQueue {
                     }
                 }
 
+                if (InterpreterSupport.isEnabled() && InterpreterSupport.singleton().isInterpreterBytecodeHandlerStub(method)) {
+                    // Suites are shared between compilation threads; specialize only this stub.
+                    suites = suites.copy();
+                    if (suites.getHighTier().findPhase(FinalPartialEscapePhase.class) != null) {
+                        suites.getHighTier().insertAfterPhase(FinalPartialEscapePhase.class, new TailCallDuplicationPhase(CanonicalizerPhase.create()));
+                    }
+                    // Keep reloads after calls instead of extending their live ranges through GVN.
+                    suites.getHighTier().removeSubTypePhases(DominatorBasedGlobalValueNumberingPhase.class);
+                    suites.getMidTier().removeSubTypePhases(DominatorBasedGlobalValueNumberingPhase.class);
+                    suites.getLowTier().removeSubTypePhases(DominatorBasedGlobalValueNumberingPhase.class);
+                    suites.getHighTier().insertBeforePhase(DeadStoreRemovalPhase.class, new FieldLoadRefreshPhase(CanonicalizerPhase.create()));
+                }
+
                 CompilationResult result = backend.newCompilationResult(compilationIdentifier, method.getQualifiedName());
 
                 try (Indent _ = debug.logAndIndent("compile %s", method)) {
-                    Providers providers = backend.getProviders();
+                    Providers providers = selectCompilationProviders(method, config);
                     OptimisticOptimizations optimisticOpts = getOptimisticOpts();
                     GraalCompiler.compile(new GraalCompiler.Request<>(graph,
                                     method,
@@ -1714,7 +1759,7 @@ public class CompileQueue {
                     ref = offsetConstant.offset();
                 }
                 if (ref != null) {
-                    HostedMethod referencedMethod = (HostedMethod) ref.getMethod();
+                    HostedMethod referencedMethod = (HostedMethod) MethodRefSupport.getMethod(ref);
                     ensureCompiled(referencedMethod, new MethodRefConstantReason(method, referencedMethod, reason));
                 }
             }

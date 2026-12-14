@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -41,6 +41,7 @@ import jdk.graal.compiler.nodes.EndNode;
 import jdk.graal.compiler.nodes.FixedNode;
 import jdk.graal.compiler.nodes.FixedWithNextNode;
 import jdk.graal.compiler.nodes.FrameState;
+import jdk.graal.compiler.nodes.GuardNode;
 import jdk.graal.compiler.nodes.IfNode;
 import jdk.graal.compiler.nodes.LogicNegationNode;
 import jdk.graal.compiler.nodes.LogicNode;
@@ -114,7 +115,14 @@ public class RemoveEmptyLoopsPhase extends PostRunCanonicalizationPhase<CoreProv
                     // could never be entered.
                     continue;
                 }
-                if (loop.detectCounted() && (loop.counted().counterNeverOverflows() || loop.counted().getOverFlowGuard() != null)) {
+                /*
+                 * An empty loop can still prevent the following code from running. In for (int i = 0; (long)
+                 * i < 2147483648L; i++) {}, the int root i overflows while the checked value (long) i always
+                 * remains below the limit. Remove the loop only when the checked IV and its root are both
+                 * proved non-overflowing; otherwise its apparent iteration count does not establish
+                 * termination.
+                 */
+                if (loop.detectCounted() && loop.counted().loopAndRootCanNeverOverflow()) {
                     removedLoop = tryRemoveEmptyLoop(graph, loop);
                 }
                 loop.deleteUnusedNodes();
@@ -131,6 +139,16 @@ public class RemoveEmptyLoopsPhase extends PostRunCanonicalizationPhase<CoreProv
     @SuppressWarnings("try")
     private static boolean tryRemoveEmptyLoop(StructuredGraph graph, final Loop loop) {
         if (loop.loopBegin().loopEnds().count() > 1) {
+            return false;
+        }
+
+        /*
+         * A floating guard may depend on an IV even when its anchor precedes the loop. Walking
+         * only the fixed nodes and their usages misses such guards. Replacing the IV by its exit
+         * value would skip checks from earlier iterations. LoopFragment includes these guards
+         * in the loop even if they have no usages.
+         */
+        if (loop.whole().nodes().filter(GuardNode.class).isNotEmpty()) {
             return false;
         }
 

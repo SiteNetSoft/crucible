@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.IntStream;
 import java.util.stream.StreamSupport;
@@ -56,6 +57,7 @@ import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
 import com.oracle.graal.pointsto.api.ImageLayerLoader;
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
 import com.oracle.graal.pointsto.flow.AnalysisParsedGraph;
+import com.oracle.graal.pointsto.flow.AnalysisParsedGraph.GraphMetadata;
 import com.oracle.graal.pointsto.heap.HostedValuesProvider;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.heap.ImageHeapInstance;
@@ -74,7 +76,8 @@ import com.oracle.svm.core.classinitialization.ClassInitializationInfo;
 import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
-import com.oracle.svm.core.meta.MethodPointer;
+import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.core.reflect.proxy.DynamicProxySupport;
 import com.oracle.svm.core.reflect.serialize.SerializationSupport;
 import com.oracle.svm.hosted.FeatureImpl;
@@ -87,6 +90,8 @@ import com.oracle.svm.hosted.imagelayer.BaseLayerMethodResolver.BaseLayerProvide
 import com.oracle.svm.hosted.imagelayer.BaseLayerMethodResolver.PersistedMethod;
 import com.oracle.svm.hosted.jni.JNIAccessFeature;
 import com.oracle.svm.hosted.lambda.LambdaParser;
+import com.oracle.svm.hosted.meta.HostedField;
+import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.hosted.reflect.ReflectionFeature;
 import com.oracle.svm.hosted.reflect.serialize.SerializationFeature;
@@ -209,7 +214,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
     public void initNodeClassMap() {
         assert nodeClassMap == null : "cannot re-initialize the nodeClassMap";
         byte[] encodedGlobalNodeClassMap = graphStore.read(snapshot.getNodeClassMapLocation());
-        SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphDecoder(this, null, universe.getSnippetReflection(), null);
+        SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphDecoder(null, universe.getSnippetReflection(), null);
         nodeClassMap = (NodeClassMap) ObjectCopier.decode(decoder, encodedGlobalNodeClassMap);
     }
 
@@ -305,7 +310,8 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
     /**
      * Load the host VM type corresponding to the serialized type data.
      * <p>
-     * First, find the corresponding host VM {@link Class} object by name using
+     * First, recreate generated types and arrays through their persisted metadata, or find the
+     * corresponding host VM {@link Class} object by name using
      * {@link #lookupBaseLayerTypeInHostVM(String)}.
      * <p>
      * Then, lookup the hosted {@link Class} in the {@link AnalysisMetaAccess} which will trigger
@@ -323,7 +329,19 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
             return;
         }
 
-        ResolvedJavaType clazz = lookupBaseLayerTypeInHostVM(typeData.getClassJavaName());
+        ResolvedJavaType clazz;
+        if (typeData.getComponentTypeId() != 0) {
+            /*
+             * Recreate arrays through their persisted component type. In particular, generated
+             * component types may have a different name in this VM and cannot be looked up by
+             * their saved name. Falling back to an incomplete array type in that case would
+             * create a second array type for the same component when its real array is reached.
+             */
+            ResolvedJavaType componentType = getResolvedJavaTypeForBaseLayerId(typeData.getComponentTypeId());
+            clazz = componentType instanceof BaseLayerType ? null : componentType.getArrayClass();
+        } else {
+            clazz = lookupBaseLayerTypeInHostVM(typeData.getClassJavaName());
+        }
 
         ResolvedJavaType superClass = getResolvedJavaTypeForBaseLayerId(typeData.getSuperClassTypeId());
         ResolvedJavaType[] interfaces = SnapshotAdapters.toArray(typeData.getInterfaces(), this::getResolvedJavaTypeForBaseLayerId, ResolvedJavaType[]::new);
@@ -359,14 +377,15 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
             int rawTargetConstructorClassId = sg.getRawTargetConstructorId();
             AnalysisType rawDeclaringType = getAnalysisTypeForBaseLayerId(rawDeclaringClassId);
             AnalysisType rawTargetConstructorType = getAnalysisTypeForBaseLayerId(rawTargetConstructorClassId);
-            Class<?> rawDeclaringClass = rawDeclaringType.getJavaClass();
-            Class<?> rawTargetConstructorClass = rawTargetConstructorType.getJavaClass();
+            Class<?> rawDeclaringClass = OriginalClassProvider.getJavaClass(rawDeclaringType);
+            Class<?> rawTargetConstructorClass = OriginalClassProvider.getJavaClass(rawTargetConstructorType);
             Constructor<?> rawTargetConstructor = ReflectionUtil.lookupConstructor(rawTargetConstructorClass);
             Constructor<?> constructor = ReflectionFactory.getReflectionFactory().newConstructorForSerialization(rawDeclaringClass, rawTargetConstructor);
             DynamicHub rawDeclaringHub = typeToHub(rawDeclaringType);
             DynamicHub rawTargetConstructorHub = typeToHub(rawTargetConstructorType);
             SerializationSupport.currentLayer().addConstructorAccessor(rawDeclaringHub, rawTargetConstructorHub, SerializationFeature.getConstructorAccessor(constructor));
             Class<?> constructorAccessor = SerializationSupport.getHostedSerializationConstructorAccessor(rawDeclaringHub, rawTargetConstructorHub).getClass();
+            verifyClassIdentityHashCode(constructorAccessor, typeData);
             metaAccess.lookupJavaType(constructorAccessor);
             return true;
         } else if (wrappedType.isLambda()) {
@@ -382,15 +401,27 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
             if (lambdaClass == null) {
                 return false;
             }
+            verifyClassIdentityHashCode(lambdaClass, typeData);
             metaAccess.lookupJavaType(lambdaClass);
             return types.containsKey(typeData.getId());
         } else if (wrappedType.isProxyType()) {
-            Class<?>[] interfaces = SnapshotAdapters.toArray(typeData.getInterfaces(), tid -> getAnalysisTypeForBaseLayerId(tid).getJavaClass(), Class[]::new);
+            Class<?>[] interfaces = SnapshotAdapters.toArray(typeData.getInterfaces(), tid -> OriginalClassProvider.getJavaClass(getAnalysisTypeForBaseLayerId(tid)), Class[]::new);
             Class<?> proxy = DynamicProxySupport.singleton().getProxyClassHosted(interfaces);
+            verifyClassIdentityHashCode(proxy, typeData);
             metaAccess.lookupJavaType(proxy);
             return true;
         }
         return false;
+    }
+
+    private void verifyClassIdentityHashCode(Class<?> clazz, PersistedAnalysisTypeData.Loader typeData) {
+        Integer identityHashCode = constantLoader.getClassIdentityHashCode(typeData.getId());
+        if (identityHashCode == null) {
+            /* A type tracked through analysis need not have a persisted Class constant. */
+            return;
+        }
+        int actualHashCode = clazz.hashCode();
+        VMError.guarantee(actualHashCode == identityHashCode, "The identity hash code of generated class %s was already set to %d instead of %d", clazz, actualHashCode, identityHashCode);
     }
 
     private void loadMethodHandleTargets(ResolvedJavaMethod m, BigBang bigBang) {
@@ -818,7 +849,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
             }
             AnalysisMethod analysisMethod = universe.lookup(member);
             if (wm.isReflectionExpandSignature()) {
-                ImageSingletons.lookup(ReflectionFeature.class).getOrCreateAccessor(analysisMethod.getJavaMethod());
+                ImageSingletons.lookup(ReflectionFeature.class).getOrCreateAccessor(analysisMethod);
             } else if (wm.isJavaCallVariantWrapper()) {
                 JNIAccessFeature.singleton().addMethod(analysisMethod.getJavaMethod(), false, (FeatureImpl.DuringAnalysisAccessImpl) universe.getConcurrentAnalysisAccess());
             }
@@ -940,6 +971,46 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
         return result;
     }
 
+    public void verifyObjectLayoutCompatibility(HostedType type) {
+        if (type.getWrapped().getWrapped() instanceof BaseLayerType) {
+            /*
+             * BaseLayerType represents a shared-layer type that could not be resolved in the
+             * application-layer builder. Its recomputed layout can omit fields that were not
+             * loaded during application analysis, so it may differ from the actual shared-layer layout.
+             */
+            return;
+        }
+
+        var layout = constantLoader.getPersistedHubLayout(type.getWrapped());
+        if (layout == null) {
+            /* No hub was installed in a shared layer, so there is no layout to preserve. */
+            return;
+        }
+
+        DynamicHub hub = type.getHub();
+        verifyLayoutProperty(type, "layoutEncoding", layout.layoutEncoding(), hub.getLayoutEncoding());
+        verifyLayoutProperty(type, "monitorOffset", layout.monitorOffset(), hub.getMonitorOffset());
+        verifyLayoutProperty(type, "identityHashOffset", layout.identityHashOffset(), hub.getIdentityHashOffsetOrZero());
+
+        for (HostedField field : type.getInstanceFields(true)) {
+            if (field.hasLocation()) {
+                var fieldData = getFieldData(field.getWrapped());
+                guarantee(fieldData != null, "Instance field %s is missing from the shared layer layout of %s.", field, type);
+                if (fieldData.getLocation() != field.getLocation()) {
+                    verifyLayoutProperty(type, field.format("%H.%n"), fieldData.getLocation(), field.getLocation());
+                }
+            }
+        }
+    }
+
+    private static void verifyLayoutProperty(HostedType type, String property, int baseValue, int currentValue) {
+        if (baseValue != currentValue) {
+            String message = String.format("Object layout differs across image layers for %s: %s is %d in the shared layer but %d in the current layer.",
+                            type.toJavaName(), property, baseValue, currentValue);
+            throw AnalysisError.shouldNotReachHere(message);
+        }
+    }
+
     public SnapshotStructList.Loader<PersistedHostedMethodData.Loader> getHostedMethods() {
         return snapshot.getHostedMethods();
     }
@@ -971,9 +1042,13 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
     @Override
     public AnalysisParsedGraph getAnalysisParsedGraph(AnalysisMethod analysisMethod) {
         PersistedAnalysisMethodData.Loader methodData = getMethodData(analysisMethod);
+        /* Reused graphs bypass the after-parsing hook, even when only inlined in the prior layer. */
+        List<AnalysisField> closedFieldWrites = StreamSupport.stream(methodData.getClosedFieldWrites().spliterator(), false)
+                        .map(this::getAnalysisFieldForBaseLayerId).toList();
+        ((SVMHost) universe.hostVM()).checkClosedFieldWrites(analysisMethod, closedFieldWrites);
         boolean intrinsic = methodData.getAnalysisGraphIsIntrinsic();
         EncodedGraph analyzedGraph = getEncodedGraph(analysisMethod, methodData.getAnalysisGraphLocation());
-        return new AnalysisParsedGraph(analyzedGraph, intrinsic);
+        return new AnalysisParsedGraph(analyzedGraph, intrinsic, new GraphMetadata(closedFieldWrites));
     }
 
     public boolean hasStrengthenedGraph(AnalysisMethod analysisMethod) {
@@ -998,7 +1073,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
 
     private EncodedGraph getEncodedGraph(AnalysisMethod analysisMethod, String location) {
         byte[] encodedAnalyzedGraph = graphStore.read(location);
-        SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphDecoder(this, analysisMethod, universe.getSnippetReflection(), nodeClassMap);
+        SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphDecoder(analysisMethod, universe.getSnippetReflection(), nodeClassMap);
         EncodedGraph encodedGraph = (EncodedGraph) ObjectCopier.decode(decoder, encodedAnalyzedGraph);
         for (int i = 0; i < encodedGraph.getNumObjects(); ++i) {
             if (buildingApplicationLayer && encodedGraph.getObject(i) instanceof ImageSingletonDataImpl data) {
@@ -1019,7 +1094,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
             PersistedAnalysisMethodData.Loader methodData = getMethodData(analysisMethod);
             byte[] encodedAnalyzedGraph = graphStore.read(methodData.getStrengthenedGraphLocation());
             SnippetReflectionProvider snippetReflection = universe.getSnippetReflection();
-            SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphHostedToAnalysisElementsDecoder(this, analysisMethod, snippetReflection, nodeClassMap);
+            SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphHostedToAnalysisElementsDecoder(analysisMethod, snippetReflection, nodeClassMap);
             EncodedGraph graph = (EncodedGraph) ObjectCopier.decode(decoder,
                             encodedAnalyzedGraph);
             for (Object o : graph.getObjects()) {
@@ -1143,12 +1218,12 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
             analysisField.getDeclaringClass().getInstanceFields(true);
         }
         postTask(isAccessed, _ -> {
-            analysisField.injectDeclaredType();
+            analysisField.injectConservativeFieldValues();
             analysisField.registerAsAccessed(PERSISTED);
         });
         postTask(isRead, _ -> analysisField.registerAsRead(PERSISTED));
         postTask(fieldData.getIsWritten(), _ -> {
-            analysisField.injectDeclaredType();
+            analysisField.injectConservativeFieldValues();
             analysisField.registerAsWritten(PERSISTED);
         });
         postTask(fieldData.getIsFolded(), _ -> analysisField.registerAsFolded(PERSISTED));
@@ -1215,6 +1290,11 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
 
     public ImageHeapConstant getOrCreateConstant(int id) {
         return constantLoader.getOrCreateConstant(id);
+    }
+
+    /** Visits the relinked hosted objects for all persisted base-layer MethodTypes. */
+    public void forEachPersistedMethodType(Consumer<MethodType> consumer) {
+        constantLoader.forEachPersistedMethodType(consumer);
     }
 
     /* Retrieves the given constant iff it has already been relinked. */
@@ -1343,7 +1423,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
         } else {
             assert initInfo.getIsLinked() : "Invalid state";
             int classInitializerId = initInfo.getInitializerMethodId();
-            MethodPointer classInitializer = (classInitializerId == 0) ? null : new MethodPointer(getAnalysisMethodForBaseLayerId(classInitializerId));
+            MethodPointer classInitializer = (classInitializerId == 0) ? null : MethodRefSupport.createMethodPointer(getAnalysisMethodForBaseLayerId(classInitializerId));
             return ClassInitializationInfo.forRuntimeTimeInitializedClass(classInitializer, initInfo.getIsTracked());
         }
     }

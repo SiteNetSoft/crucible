@@ -41,15 +41,17 @@ meth public abstract com.oracle.truffle.api.frame.FrameExtensions getFrameExtens
 meth public abstract com.oracle.truffle.api.memory.ByteArraySupport getByteArraySupport()
 meth public abstract int readInt(int[],int)
 meth public abstract void writeInt(int[],int,int)
+meth public final java.lang.Object getSerializationKey(java.lang.Object)
 meth public final static com.oracle.truffle.api.bytecode.BytecodeDSLAccess lookup(java.lang.Object,boolean)
 supr java.lang.Object
 hfds safeSingleton,unsafeSingleton
+hcls DoubleNaNKey,FloatNaNKey
 
 CLSS public abstract com.oracle.truffle.api.bytecode.BytecodeDescriptor<%0 extends com.oracle.truffle.api.nodes.RootNode & com.oracle.truffle.api.bytecode.BytecodeRootNode, %1 extends com.oracle.truffle.api.TruffleLanguage<?>, %2 extends com.oracle.truffle.api.bytecode.BytecodeBuilder>
 cons protected init(java.lang.Object)
-meth protected final void onTransition(com.oracle.truffle.api.TruffleLanguage<?>,{com.oracle.truffle.api.bytecode.BytecodeDescriptor%0},com.oracle.truffle.api.bytecode.BytecodeTransition)
 meth protected final long withGlobalConfig(com.oracle.truffle.api.TruffleLanguage<?>,long)
 meth protected final void onPrepareForLoad(com.oracle.truffle.api.TruffleLanguage<?>,{com.oracle.truffle.api.bytecode.BytecodeDescriptor%0})
+meth protected final void onTransition(com.oracle.truffle.api.TruffleLanguage<?>,{com.oracle.truffle.api.bytecode.BytecodeDescriptor%0},com.oracle.truffle.api.bytecode.BytecodeTransition)
 meth public abstract com.oracle.truffle.api.bytecode.BytecodeConfig$Builder newConfigBuilder()
 meth public abstract com.oracle.truffle.api.bytecode.BytecodeRootNodes<{com.oracle.truffle.api.bytecode.BytecodeDescriptor%0}> create({com.oracle.truffle.api.bytecode.BytecodeDescriptor%1},com.oracle.truffle.api.bytecode.BytecodeConfig,com.oracle.truffle.api.bytecode.BytecodeParser<{com.oracle.truffle.api.bytecode.BytecodeDescriptor%2}>)
 meth public abstract com.oracle.truffle.api.bytecode.InstructionDescriptor getInstructionDescriptor(int)
@@ -85,16 +87,25 @@ meth public java.lang.Object getArgument(int)
 meth public java.lang.Object getFrameDescriptorInfo()
 meth public java.lang.Object getLocalValue(int)
 meth public java.lang.Object[] getLocalNames()
+meth public static <%0 extends java.lang.Object> {%%0} iterateBytecodeFrames(java.util.function.Function<com.oracle.truffle.api.bytecode.BytecodeFrame,{%%0}>,com.oracle.truffle.api.frame.FrameInstance$FrameAccess,com.oracle.truffle.api.nodes.Node,int,int)
 meth public static com.oracle.truffle.api.bytecode.BytecodeFrame get(com.oracle.truffle.api.TruffleStackTraceElement)
 meth public static com.oracle.truffle.api.bytecode.BytecodeFrame get(com.oracle.truffle.api.frame.FrameInstance,com.oracle.truffle.api.frame.FrameInstance$FrameAccess)
-meth public static com.oracle.truffle.api.bytecode.BytecodeFrame getTop(com.oracle.truffle.api.frame.FrameInstance$FrameAccess,com.oracle.truffle.api.nodes.Node,int)
 meth public static com.oracle.truffle.api.bytecode.BytecodeFrame getNonVirtual(com.oracle.truffle.api.TruffleStackTraceElement)
 meth public static com.oracle.truffle.api.bytecode.BytecodeFrame getNonVirtual(com.oracle.truffle.api.frame.FrameInstance)
-meth public static <%0 extends java.lang.Object> {%%0} iterateBytecodeFrames(java.util.function.Function<com.oracle.truffle.api.bytecode.BytecodeFrame,{%%0}>,com.oracle.truffle.api.frame.FrameInstance$FrameAccess,com.oracle.truffle.api.nodes.Node,int,int)
+meth public static com.oracle.truffle.api.bytecode.BytecodeFrame getTop(com.oracle.truffle.api.frame.FrameInstance$FrameAccess,com.oracle.truffle.api.nodes.Node,int)
 meth public void setArgument(int,java.lang.Object)
 meth public void setLocalValue(int,java.lang.Object)
 supr java.lang.Object
 hfds bytecode,bytecodeIndex,frame
+
+CLSS public final !enum com.oracle.truffle.api.bytecode.BytecodeIndexMode
+fld public final static com.oracle.truffle.api.bytecode.BytecodeIndexMode CACHED_NODE
+fld public final static com.oracle.truffle.api.bytecode.BytecodeIndexMode FRAME
+fld public final static com.oracle.truffle.api.bytecode.BytecodeIndexMode MANUAL
+fld public final static com.oracle.truffle.api.bytecode.BytecodeIndexMode NONE
+meth public static com.oracle.truffle.api.bytecode.BytecodeIndexMode valueOf(java.lang.String)
+meth public static com.oracle.truffle.api.bytecode.BytecodeIndexMode[] values()
+supr java.lang.Enum<com.oracle.truffle.api.bytecode.BytecodeIndexMode>
 
 CLSS public abstract com.oracle.truffle.api.bytecode.BytecodeLabel
 cons public init(java.lang.Object)
@@ -131,6 +142,7 @@ CLSS public abstract com.oracle.truffle.api.bytecode.BytecodeNode
 cons protected init(java.lang.Object)
 meth protected abstract boolean isLocalClearedInternal(com.oracle.truffle.api.frame.Frame,int,int)
 meth protected abstract boolean validateBytecodeIndex(int)
+meth protected abstract com.oracle.truffle.api.bytecode.BytecodeTransition createTransition(com.oracle.truffle.api.bytecode.BytecodeNode,int,com.oracle.truffle.api.bytecode.BytecodeNode,int,boolean)
 meth protected abstract com.oracle.truffle.api.bytecode.Instruction findInstruction(int)
 meth protected abstract com.oracle.truffle.api.frame.Frame resolveFrameImpl(com.oracle.truffle.api.frame.FrameInstance,com.oracle.truffle.api.frame.FrameInstance$FrameAccess)
 meth protected abstract int findBytecodeIndex(com.oracle.truffle.api.frame.Frame,com.oracle.truffle.api.nodes.Node)
@@ -147,7 +159,6 @@ meth protected com.oracle.truffle.api.frame.Frame resolveFrameImpl(com.oracle.tr
 meth protected com.oracle.truffle.api.frame.Frame resolveNonVirtualFrameImpl(com.oracle.truffle.api.TruffleStackTraceElement)
 meth protected double getLocalValueInternalDouble(com.oracle.truffle.api.frame.Frame,int,int) throws com.oracle.truffle.api.nodes.UnexpectedResultException
 meth protected final com.oracle.truffle.api.bytecode.BytecodeLocation findLocation(int)
-meth protected abstract com.oracle.truffle.api.bytecode.BytecodeTransition createTransition(com.oracle.truffle.api.bytecode.BytecodeNode,int,com.oracle.truffle.api.bytecode.BytecodeNode,int,boolean)
 meth protected final static java.lang.Object createDefaultStackTraceElement(com.oracle.truffle.api.TruffleStackTraceElement)
 meth protected float getLocalValueInternalFloat(com.oracle.truffle.api.frame.Frame,int,int) throws com.oracle.truffle.api.nodes.UnexpectedResultException
 meth protected int getLocalValueInternalInt(com.oracle.truffle.api.frame.Frame,int,int) throws com.oracle.truffle.api.nodes.UnexpectedResultException
@@ -205,6 +216,8 @@ meth public static com.oracle.truffle.api.bytecode.BytecodeNode get(com.oracle.t
 meth public static com.oracle.truffle.api.bytecode.BytecodeNode get(com.oracle.truffle.api.nodes.Node)
 meth public static java.lang.Object[] getLocalNames(com.oracle.truffle.api.frame.FrameInstance)
 meth public static java.lang.Object[] getLocalValues(com.oracle.truffle.api.frame.FrameInstance)
+meth public static void setBytecodeIndex(com.oracle.truffle.api.nodes.Node,com.oracle.truffle.api.frame.Frame,int)
+meth public void setBytecodeIndex(com.oracle.truffle.api.frame.Frame,int)
 supr com.oracle.truffle.api.nodes.Node
 
 CLSS public abstract interface com.oracle.truffle.api.bytecode.BytecodeParser<%0 extends com.oracle.truffle.api.bytecode.BytecodeBuilder>
@@ -220,6 +233,7 @@ meth public com.oracle.truffle.api.exception.AbstractTruffleException interceptT
 meth public com.oracle.truffle.api.source.Source getSource()
 meth public com.oracle.truffle.api.source.SourceSection ensureSourceSection()
 meth public com.oracle.truffle.api.source.SourceSection ensureSourceSectionWithContent()
+meth public java.lang.Object getInstrumentationNodeObject(com.oracle.truffle.api.bytecode.TagTreeNode)
 meth public java.lang.Object interceptControlFlowException(com.oracle.truffle.api.nodes.ControlFlowException,com.oracle.truffle.api.frame.VirtualFrame,com.oracle.truffle.api.bytecode.BytecodeNode,int) throws java.lang.Throwable
 meth public java.lang.Object interceptIncomingValue(java.lang.Object)
 meth public java.lang.Object interceptOutgoingValue(java.lang.Object)
@@ -285,9 +299,9 @@ meth public abstract boolean isBytecodeUpdate()
 meth public abstract boolean isTransferToInterpreter()
 meth public abstract com.oracle.truffle.api.bytecode.BytecodeLocation getNewLocation()
 meth public abstract com.oracle.truffle.api.bytecode.BytecodeLocation getOldLocation()
-meth public java.lang.String toString()
 meth public abstract java.util.Set<java.lang.Class<?>> getAddedInstrumentations()
 meth public abstract java.util.Set<java.lang.Class<?>> getAddedTags()
+meth public java.lang.String toString()
 supr java.lang.Object
 
 CLSS public abstract interface !annotation com.oracle.truffle.api.bytecode.ConstantOperand
@@ -402,7 +416,9 @@ meth public abstract !hasdefault boolean enableUncachedInterpreter()
 meth public abstract !hasdefault boolean enableYield()
 meth public abstract !hasdefault boolean inlinePrimitiveConstants()
 meth public abstract !hasdefault boolean storeBytecodeIndexInFrame()
+meth public abstract !hasdefault com.oracle.truffle.api.bytecode.BytecodeIndexMode bytecodeIndexMode()
 meth public abstract !hasdefault java.lang.Class<? extends java.lang.RuntimeException> illegalLocalException()
+meth public abstract !hasdefault java.lang.Class<? extends java.lang.Throwable>[] unwindExceptions()
 meth public abstract !hasdefault java.lang.Class<?> tagTreeNodeLibrary()
 meth public abstract !hasdefault java.lang.Class<?>[] boxingEliminationTypes()
 meth public abstract !hasdefault java.lang.String defaultLocalValue()
@@ -658,6 +674,9 @@ CLSS public abstract interface static !annotation com.oracle.truffle.api.bytecod
  anno 0 java.lang.annotation.Target(java.lang.annotation.ElementType[] value=[TYPE])
 intf java.lang.annotation.Annotation
 meth public abstract !hasdefault boolean allowUncached()
+meth public abstract !hasdefault boolean bindBytecodeIndex()
+meth public abstract !hasdefault boolean bindBytecodeNode()
+meth public abstract !hasdefault boolean bindFrame()
 meth public abstract !hasdefault boolean storeBytecodeIndex()
 
 CLSS public abstract interface static !annotation com.oracle.truffle.api.bytecode.OperationProxy$Repeat
@@ -1069,6 +1088,7 @@ meth protected java.lang.Object translateStackTraceElement(com.oracle.truffle.ap
 meth protected java.util.List<com.oracle.truffle.api.TruffleStackTraceElement> findAsynchronousFrames(com.oracle.truffle.api.frame.Frame)
 meth protected void prepareForCall()
 meth protected void prepareForInstrumentation(java.util.Set<java.lang.Class<?>>)
+meth protected void visitCloneableNodes(com.oracle.truffle.api.nodes.NodeVisitor)
 meth public abstract java.lang.Object execute(com.oracle.truffle.api.frame.VirtualFrame)
 meth public boolean isCaptureFramesForTrace()
  anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="")
@@ -1077,6 +1097,8 @@ meth public boolean isInternal()
 meth public com.oracle.truffle.api.nodes.Node copy()
 meth public final com.oracle.truffle.api.RootCallTarget getCallTarget()
 meth public final com.oracle.truffle.api.frame.FrameDescriptor getFrameDescriptor()
+meth public final java.lang.Object call(com.oracle.truffle.api.nodes.Node,int,java.lang.Object[])
+meth public final void initializeCallTarget()
 meth public java.lang.String getName()
 meth public java.lang.String getQualifiedName()
 meth public static com.oracle.truffle.api.nodes.RootNode createConstantNode(java.lang.Object)
@@ -1242,3 +1264,4 @@ meth public abstract java.lang.annotation.ElementType[] value()
 
 CLSS public abstract interface java.lang.constant.Constable
 meth public abstract java.util.Optional<? extends java.lang.constant.ConstantDesc> describeConstable()
+

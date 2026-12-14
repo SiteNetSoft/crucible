@@ -29,9 +29,9 @@ import static jdk.vm.ci.amd64.AMD64.r11;
 import static jdk.vm.ci.amd64.AMD64.rsp;
 
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
-import com.oracle.svm.core.graal.code.SubstrateCallingConventionType;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionType;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallLinkage;
-import com.oracle.svm.core.meta.SharedMethod;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.asm.Label;
@@ -139,7 +139,8 @@ public class AMD64SoftwareCFISubstrateMacroAssembler extends SubstrateAMD64Macro
     }
 
     private static boolean restoreScratchRegisterAfterValidation(InvokeTarget callTarget) {
-        return callTarget instanceof SharedMethod sharedMethod && sharedMethod.hasCalleeSavedRegisters();
+        // Bytecode-handler stubs can receive custom calling convention arguments in r10 or r11.
+        return callTarget instanceof SharedMethod sharedMethod && (sharedMethod.hasCalleeSavedRegisters() || sharedMethod.isBytecodeHandlerStub());
     }
 
     private PostCallAction wrapPostCallAction(PostCallAction original, InvokeTarget callTarget) {

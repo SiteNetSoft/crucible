@@ -32,13 +32,13 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.graal.nodes.PrefetchReadNode;
-import com.oracle.svm.core.heap.InstanceReferenceMapDecoder;
+import com.oracle.svm.guest.staging.core.heap.InstanceReferenceMapDecoder;
 import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.heap.UninterruptibleObjectReferenceVisitor;
 import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.hub.DynamicHubIntrinsics;
-import com.oracle.svm.core.hub.DynamicHubSupport;
-import com.oracle.svm.core.hub.HubType;
+import com.oracle.svm.guest.staging.hub.DynamicHubSupport;
+import com.oracle.svm.guest.staging.hub.HubType;
 import com.oracle.svm.core.hub.InteriorObjRefWalker;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
@@ -66,7 +66,7 @@ final class PrefetchReferentsVisitor implements UninterruptibleObjectReferenceVi
         DynamicHub hub = DynamicHubIntrinsics.readHub(obj);
         int hubType = hub.getHubType();
         if (hubType == HubType.INSTANCE) {
-            InstanceReferenceMapDecoder.walkReferencesInline(Word.objectToUntrackedPointer(obj), DynamicHubSupport.getInstanceReferenceMap(hub), this, obj);
+            InstanceReferenceMapDecoder.walkReferencesInline(Word.objectToUntrackedPointer(obj), DynamicHubSupport.getInstanceReferenceMap(hub.getReferenceMapCompressedOffset()), this, obj);
         } else if (hubType == HubType.OBJECT_ARRAY) {
             int length = ArrayLengthNode.arrayLength(obj);
             InteriorObjRefWalker.walkObjectArrayRangeInline(obj, 0, length < ARRAY_SLOTS ? length : ARRAY_SLOTS, this);

@@ -37,22 +37,24 @@ import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.genscavenge.AlignedHeapChunk.AlignedHeader;
 import com.oracle.svm.core.genscavenge.HeapChunk.Header;
 import com.oracle.svm.core.genscavenge.UnalignedHeapChunk.UnalignedHeader;
+import com.oracle.svm.core.genscavenge.compacting.CompactingAlignedChunkAccess;
+import com.oracle.svm.core.os.CommittedMemoryProvider;
+import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils;
 import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils.AtomicUnsigned;
 import com.oracle.svm.guest.staging.log.Log;
-import com.oracle.svm.core.os.ChunkBasedCommittedMemoryProvider;
-import com.oracle.svm.core.thread.VMOperation;
-import com.oracle.svm.shared.util.UnsignedUtils;
+import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.util.UnsignedUtils;
 
 /**
  * Allocates and frees the memory for aligned and unaligned heap chunks. The methods are
  * thread-safe, so no locking is necessary when calling them.
  *
- * Memory for aligned chunks is not immediately released to the OS. Chunks with a total of up to
- * {@link CollectionPolicy#getMaximumFreeAlignedChunksSize()} bytes are saved in an unused chunk
- * list. Memory for unaligned chunks is released immediately.
+ * Memory for aligned chunks is not immediately released to {@link CommittedMemoryProvider}. Chunks
+ * with a total of up to {@link CollectionPolicy#getMaximumFreeAlignedChunksSize()} bytes are saved
+ * in an unused chunk list. Memory for unaligned chunks is released immediately.
  */
 final class HeapChunkProvider {
     /**
@@ -119,8 +121,8 @@ final class HeapChunkProvider {
         if (result.isNull()) {
             /* Unused list was empty, need to allocate memory. */
             result = (AlignedHeader) ChunkBasedCommittedMemoryProvider.get().allocateAlignedChunk(chunkSize, HeapParameters.getAlignedHeapChunkAlignment());
-            AlignedHeapChunk.initialize(result, chunkSize);
         }
+        AlignedHeapChunk.initialize(result, chunkSize);
         assert HeapChunk.getTopOffset(result).equal(AlignedHeapChunk.getObjectsStartOffset());
         assert HeapChunk.getSize(result).equal(chunkSize);
 
@@ -136,8 +138,9 @@ final class HeapChunkProvider {
     }
 
     /**
-     * Releases a list of AlignedHeapChunks, either to the free list or back to the operating
-     * system. This method may only be called after the chunks were already removed from the spaces.
+     * Releases a list of AlignedHeapChunks, either to the free list or to
+     * {@link CommittedMemoryProvider} (and subsequently the OS). This method may only be called
+     * after the chunks were already removed from the spaces.
      */
     void consumeAlignedChunks(AlignedHeader firstChunk, boolean keepAll) {
         assert VMOperation.isGCInProgress();
@@ -165,10 +168,17 @@ final class HeapChunkProvider {
         AlignedHeader cur = firstChunk;
         while (cur.isNonNull() && maxChunksToKeep.aboveThan(0)) {
             AlignedHeader next = HeapChunk.getNext(cur);
-            cleanAlignedChunk(cur);
-            pushUnusedAlignedChunk(cur);
-
-            maxChunksToKeep = maxChunksToKeep.subtract(1);
+            if (AlignedHeapChunk.hasUncommittedPages(cur)) {
+                /*
+                 * Recommitting such chunks is currently not implemented, but would need a system
+                 * call. There are likely other chunks which can be immediately recycled.
+                 */
+                freeAlignedChunk(cur);
+            } else {
+                cleanAlignedChunk(cur);
+                pushUnusedAlignedChunk(cur);
+                maxChunksToKeep = maxChunksToKeep.subtract(1);
+            }
             cur = next;
         }
         freeAlignedChunkList(cur);
@@ -179,6 +189,7 @@ final class HeapChunkProvider {
 
     private static void cleanAlignedChunk(AlignedHeader alignedChunk) {
         assert VMOperation.isGCInProgress();
+        assert !AlignedHeapChunk.hasUncommittedPages(alignedChunk);
         AlignedHeapChunk.reset(alignedChunk);
         if (HeapParameters.getZapConsumedHeapChunks()) {
             zapUnusedObjectMemory(alignedChunk, HeapParameters.getConsumedHeapChunkZapWord());
@@ -197,6 +208,7 @@ final class HeapChunkProvider {
      */
     private void pushUnusedAlignedChunk(AlignedHeader chunk) {
         assert VMOperation.isGCInProgress();
+        assert !AlignedHeapChunk.hasUncommittedPages(chunk);
 
         HeapChunk.setNext(chunk, unusedAlignedChunks.get());
         unusedAlignedChunks.set(chunk);
@@ -240,7 +252,7 @@ final class HeapChunkProvider {
     }
 
     private void freeUnusedAlignedChunksAtSafepoint(UnsignedWord count) {
-        assert VMOperation.isGCInProgress();
+        assert VMOperation.isInProgressAtSafepoint();
         if (count.equal(0)) {
             return;
         }
@@ -257,10 +269,42 @@ final class HeapChunkProvider {
         numUnusedAlignedChunks.subtractAndGet(released);
     }
 
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    void cleanUnusedAlignedChunks() {
+        assert VMOperation.isInProgressAtSafepoint();
+
+        UnsignedWord chunkSize = HeapParameters.getAlignedHeapChunkSize();
+        UnsignedWord count = numUnusedAlignedChunks.get();
+        AlignedHeader chunk = unusedAlignedChunks.get();
+        UnsignedWord zeroed = Word.zero();
+        while (chunk.isNonNull() && zeroed.belowThan(count)) {
+            AlignedHeader next = HeapChunk.getNext(chunk);
+            Pointer start = HeapChunk.asPointer(chunk);
+            Pointer end = HeapChunk.getEndPointer(chunk);
+            UnmanagedMemoryUtil.fill(start, end.subtract(start), (byte) 0);
+            /*
+             * Restore the fields that do not generally have valid zero values: top and end describe
+             * an empty chunk for diagnostics, and next preserves the free-list linkage. All other
+             * header fields have valid zero values while the chunk remains unused.
+             */
+            HeapChunk.setEndOffset(chunk, chunkSize);
+            HeapChunk.setTopPointer(chunk, AlignedHeapChunk.getObjectsStart(chunk));
+            HeapChunk.setNext(chunk, next);
+            chunk = next;
+            zeroed = zeroed.add(1);
+        }
+    }
+
+    void freeUnusedAlignedChunks() {
+        VMOperation.guaranteeInProgressAtSafepoint("HeapChunkProvider.freeUnusedAlignedChunks");
+        freeUnusedAlignedChunksAtSafepoint(numUnusedAlignedChunks.get());
+    }
+
     /**
      * Acquire an UnalignedHeapChunk, either one kept from a dead large array or from the operating
      * system.
      */
+    @NeverInline("Keep unaligned chunk acquisition and initialization out of allocation slow paths.")
     @Uninterruptible(reason = "Allocation internals must never end up in interruptible code.")
     UnalignedHeader produceUnalignedChunk(UnsignedWord objectSize) {
         UnsignedWord chunkSize = UnalignedHeapChunk.getChunkSizeForObject(objectSize);
@@ -339,8 +383,17 @@ final class HeapChunkProvider {
         }
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    static void zapUnusedObjectMemory(Header<?> chunk, WordBase value) {
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static void zapConsumedUnusedObjectMemory(AlignedHeader chunk) {
+        if (AlignedHeapChunk.hasUncommittedPages(chunk)) {
+            CompactingAlignedChunkAccess.fillCommittedMemory(chunk, HeapChunk.getTopPointer(chunk), HeapChunk.getEndPointer(chunk), HeapParameters.getConsumedHeapChunkZapInt());
+        } else {
+            zapUnusedObjectMemory(chunk, HeapParameters.getConsumedHeapChunkZapWord());
+        }
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static void zapUnusedObjectMemory(Header<?> chunk, WordBase value) {
         Pointer start = HeapChunk.getTopPointer(chunk);
         Pointer limit = HeapChunk.getEndPointer(chunk);
         for (Pointer p = start; p.belowThan(limit); p = p.add(SubstrateTarget.getWordSize())) {
@@ -380,7 +433,11 @@ final class HeapChunkProvider {
 
     @Uninterruptible(reason = "Allocation internals must never end up in interruptible code.")
     private static void freeAlignedChunk(AlignedHeader chunk) {
-        ChunkBasedCommittedMemoryProvider.get().freeAlignedChunk(chunk, HeapParameters.getAlignedHeapChunkSize(), HeapParameters.getAlignedHeapChunkAlignment());
+        ChunkBasedCommittedMemoryProvider.get().freeAlignedChunk(
+                        chunk,
+                        HeapParameters.getAlignedHeapChunkSize(),
+                        HeapParameters.getAlignedHeapChunkAlignment(),
+                        AlignedHeapChunk.getCommittedSize(chunk));
     }
 
     @Uninterruptible(reason = "Allocation internals must never end up in interruptible code.")

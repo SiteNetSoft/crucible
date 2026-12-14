@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,7 +24,6 @@
  */
 package com.oracle.graal.pointsto.meta;
 
-import java.lang.reflect.Executable;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +45,7 @@ import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.graal.pointsto.util.AnalysisFuture;
 import com.oracle.graal.pointsto.util.AtomicUtils;
 import com.oracle.graal.pointsto.util.ConcurrentLightHashSet;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.vm.ci.code.BytecodePosition;
 import jdk.vm.ci.meta.ModifiersProvider;
@@ -56,6 +56,17 @@ import jdk.vm.ci.meta.annotation.AbstractAnnotated;
 import jdk.vm.ci.meta.annotation.Annotated;
 import jdk.vm.ci.meta.annotation.AnnotationsInfo;
 
+/**
+ * Base class for analysis-time representations of JVMCI elements. The original element underlying
+ * the wrapped value must be one of:
+ * <ul>
+ * <li>{@code null}, when Native Image synthesized the element without a corresponding JVMCI element
+ * in the guest context;</li>
+ * <li>a {@link BaseLayerType}, {@link BaseLayerMethod}, or {@link BaseLayerField}; or</li>
+ * <li>an element owned by {@link GuestAccess}.</li>
+ * </ul>
+ * This invariant is enforced when each concrete analysis element is constructed.
+ */
 public abstract class AnalysisElement extends AbstractAnnotated {
 
     protected static final AtomicReferenceFieldUpdater<AnalysisElement, Object> trackAcrossLayersUpdater = AtomicReferenceFieldUpdater
@@ -167,10 +178,10 @@ public abstract class AnalysisElement extends AbstractAnnotated {
     }
 
     public static final class SubtypeReachableNotification {
-        private final BiConsumer<DuringAnalysisAccess, Class<?>> callback;
+        private final BiConsumer<DuringAnalysisAccess, AnalysisType> callback;
         private final Map<AnalysisType, AnalysisFuture<Void>> seenSubtypes = new ConcurrentHashMap<>();
 
-        public SubtypeReachableNotification(BiConsumer<DuringAnalysisAccess, Class<?>> callback) {
+        public SubtypeReachableNotification(BiConsumer<DuringAnalysisAccess, AnalysisType> callback) {
             this.callback = callback;
         }
 
@@ -179,7 +190,7 @@ public abstract class AnalysisElement extends AbstractAnnotated {
             assert reachableSubtype.isReachable() : reachableSubtype;
             return seenSubtypes.computeIfAbsent(reachableSubtype, k -> {
                 AnalysisFuture<Void> newValue = new AnalysisFuture<>(() -> {
-                    callback.accept(universe.getConcurrentAnalysisAccess(), reachableSubtype.getJavaClass());
+                    callback.accept(universe.getConcurrentAnalysisAccess(), reachableSubtype);
                     return null;
                 });
                 execute(universe, newValue);
@@ -189,10 +200,10 @@ public abstract class AnalysisElement extends AbstractAnnotated {
     }
 
     public static final class MethodOverrideReachableNotification {
-        private final BiConsumer<DuringAnalysisAccess, Executable> callback;
+        private final BiConsumer<DuringAnalysisAccess, AnalysisMethod> callback;
         private final Set<AnalysisMethod> seenOverride = ConcurrentHashMap.newKeySet();
 
-        public MethodOverrideReachableNotification(BiConsumer<DuringAnalysisAccess, Executable> callback) {
+        public MethodOverrideReachableNotification(BiConsumer<DuringAnalysisAccess, AnalysisMethod> callback) {
             this.callback = callback;
         }
 
@@ -200,12 +211,9 @@ public abstract class AnalysisElement extends AbstractAnnotated {
         public void notifyCallback(AnalysisUniverse universe, AnalysisMethod reachableOverride) {
             assert reachableOverride.isReachable() : reachableOverride;
             if (seenOverride.add(reachableOverride)) {
-                Executable javaMethod = reachableOverride.getJavaMethod();
-                if (javaMethod != null) {
-                    execute(universe, () -> {
-                        callback.accept(universe.getConcurrentAnalysisAccess(), javaMethod);
-                    });
-                }
+                execute(universe, () -> {
+                    callback.accept(universe.getConcurrentAnalysisAccess(), reachableOverride);
+                });
             }
         }
     }

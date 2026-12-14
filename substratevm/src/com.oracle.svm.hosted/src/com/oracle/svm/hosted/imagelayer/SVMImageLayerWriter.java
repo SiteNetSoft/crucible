@@ -26,6 +26,7 @@ package com.oracle.svm.hosted.imagelayer;
 
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.CONSTRUCTOR_NAME;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.GENERATED_SERIALIZATION;
+import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.PERSISTED_CONSTANT;
 import static com.oracle.svm.hosted.imagelayer.SnapshotWriters.initInts;
 import static com.oracle.svm.hosted.imagelayer.SnapshotWriters.initSortedArray;
 import static com.oracle.svm.hosted.imagelayer.SnapshotWriters.initStringList;
@@ -59,12 +60,13 @@ import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.graal.pointsto.util.AnalysisError;
-import com.oracle.svm.core.FunctionPointerHolder;
+import com.oracle.svm.guest.staging.c.function.FunctionPointerHolder;
 import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.classinitialization.ClassInitializationInfo;
 import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
-import com.oracle.svm.core.meta.MethodPointer;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
+import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.reflect.serialize.SerializationSupport;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.SVMHost;
@@ -77,8 +79,8 @@ import com.oracle.svm.hosted.code.CEntryPointCallStubSupport;
 import com.oracle.svm.hosted.code.FactoryMethod;
 import com.oracle.svm.hosted.image.NativeImageHeap;
 import com.oracle.svm.hosted.jni.JNIJavaCallVariantWrapperMethod;
-import com.oracle.svm.hosted.lambda.LambdaProxyRenamingSubstitutionProcessor;
 import com.oracle.svm.hosted.lambda.LambdaParser;
+import com.oracle.svm.hosted.lambda.LambdaProxyRenamingSubstitutionProcessor;
 import com.oracle.svm.hosted.lambda.LambdaSubstitutionType;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedMethod;
@@ -113,6 +115,7 @@ import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.java.LambdaUtils;
+import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.MethodHandleAccessProvider.IntrinsicMethod;
 
@@ -133,6 +136,8 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
      */
     private final Map<String, AnalysisMethod> methodDescriptors = new HashMap<>();
     private final Map<AnalysisMethod, Set<AnalysisMethod>> polymorphicSignatureCallers = new ConcurrentHashMap<>();
+    /** Constants that must be present in the layer snapshot without becoming image-heap roots. */
+    private final Set<ImageHeapConstant> constantsToPersist = ConcurrentHashMap.newKeySet();
 
     private NativeImageHeap nativeImageHeap;
     private HostedUniverse hUniverse;
@@ -172,6 +177,30 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
         this.hUniverse = hUniverse;
     }
 
+    void forcePersistConstant(ImageHeapConstant imageHeapConstant) {
+        aUniverse.getHeapScanner().markReachable(imageHeapConstant, PERSISTED_CONSTANT);
+        trackConstantAcrossLayers(imageHeapConstant);
+    }
+
+    /**
+     * Persists a constant's identity and relinking information without making it or the objects
+     * referenced by its fields reachable. Its contents remain unmaterialized in the snapshot.
+     */
+    void persistConstant(ImageHeapConstant imageHeapConstant) {
+        constantsToPersist.add(imageHeapConstant);
+        trackConstantAcrossLayers(imageHeapConstant);
+    }
+
+    private void trackConstantAcrossLayers(ImageHeapConstant imageHeapConstant) {
+        imageHeapConstant.getType().registerAsTrackedAcrossLayers(imageHeapConstant);
+        /* If this is a Class constant persist the corresponding type. */
+        ConstantReflectionProvider constantReflection = aUniverse.getBigbang().getConstantReflectionProvider();
+        AnalysisType typeFromClassConstant = (AnalysisType) constantReflection.asJavaType(imageHeapConstant);
+        if (typeFromClassConstant != null) {
+            typeFromClassConstant.registerAsTrackedAcrossLayers(imageHeapConstant);
+        }
+    }
+
     public void dumpFiles() {
         graphWriter.writeNodeClassMap(snapshotWriter);
 
@@ -208,7 +237,7 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
 
         // Late constant scan so all of them are known with values available (readers installed)
         constantSnapshotWriter = new SVMImageConstantSnapshotWriter(imageLayerSnapshotUtil, nativeImageHeap, aUniverse, internedStringsIdentityMap);
-        constantSnapshotWriter.collectConstants(imageHeap);
+        constantSnapshotWriter.collectConstants(imageHeap, constantsToPersist);
 
         snapshotWriter.setNextTypeId(aUniverse.getNextTypeId());
         snapshotWriter.setNextMethodId(aUniverse.getNextMethodId());
@@ -246,6 +275,7 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
         dispatchTableSingleton.releaseHostedMethodArray();
 
         constantSnapshotWriter.writeConstants(snapshotWriter);
+        HostedImageLayerBuildingSupport.singleton().getWriteLayerArchiveSupport().setClassIdentityHashCodes(constantSnapshotWriter.getClassIdentityHashCodes());
     }
 
     private void persistType(AnalysisType type, Supplier<PersistedAnalysisTypeData.Writer> builderSupplier) {
@@ -274,7 +304,7 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
             if (classInitializer != null) {
                 MethodPointer methodPointer = (MethodPointer) classInitializer.functionPointer;
                 VMError.guarantee(methodPointer.permitsRewriteToPLT() == MethodPointer.DEFAULT_PERMIT_REWRITE_TO_PLT, "Non-default value currently not supported, add in schema if needed");
-                AnalysisMethod classInitializerMethod = (AnalysisMethod) methodPointer.getMethod();
+                AnalysisMethod classInitializerMethod = (AnalysisMethod) MethodRefSupport.getMethod(methodPointer);
                 b.setInitializerMethodId(classInitializerMethod.getId());
             }
         }
@@ -295,7 +325,7 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
         VMError.guarantee(!(successfulSimulation && failedSimulation), "Class init simulation cannot be both successful and failed.");
         builder.setIsSuccessfulSimulation(successfulSimulation);
         builder.setIsFailedSimulation(failedSimulation);
-        builder.setIsFailedInitialization(classInitializationSupport.isFailedInitialization(type.getJavaClass()));
+        builder.setIsFailedInitialization(classInitializationSupport.isFailedInitialization(type));
         builder.setIsLinked(type.isLinked());
         if (type.getSourceFileName() != null) {
             builder.setSourceFileName(type.getSourceFileName());
@@ -341,7 +371,7 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
     private static void persistWrappedType(AnalysisType type, PersistedAnalysisTypeData.Writer builder) {
         if (type.toJavaName(true).contains(GENERATED_SERIALIZATION)) {
             WrappedType.SerializationGenerated.Writer b = builder.getWrappedType().initSerializationGenerated();
-            var key = SerializationSupport.currentLayer().getKeyFromConstructorAccessorClass(type.getJavaClass());
+            var key = SerializationSupport.currentLayer().getKeyFromConstructorAccessorClass(OriginalClassProvider.getJavaClass(type));
             b.setRawDeclaringClassId(key.declaringClassId());
             b.setRawTargetConstructorId(key.targetConstructorClassId());
         } else if (LambdaUtils.isLambdaType(type)) {

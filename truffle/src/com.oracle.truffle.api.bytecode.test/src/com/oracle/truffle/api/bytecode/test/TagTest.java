@@ -43,6 +43,7 @@ package com.oracle.truffle.api.bytecode.test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -340,7 +341,7 @@ public class TagTest extends AbstractInstructionTest {
 
     @Test
     public void testTagsEmptyErrors() {
-        parse((b) -> {
+        parseComplete((b) -> {
             b.beginRoot();
 
             assertFails(() -> b.beginTag(), IllegalArgumentException.class);
@@ -481,6 +482,13 @@ public class TagTest extends AbstractInstructionTest {
                         new Event(EventKind.RETURN_VALUE, enter2, leave2, 42, StatementTag.class));
 
         assertStable(counts, node);
+    }
+
+    private static void assertEventKinds(List<Event> events, EventKind... expectedKinds) {
+        assertEquals(expectedKinds.length, events.size());
+        for (int i = 0; i < expectedKinds.length; i++) {
+            assertEquals("event kind at index " + i, expectedKinds[i], events.get(i).kind());
+        }
     }
 
     private static void assertEvents(BytecodeRootNode node, List<Event> actualEvents, Event... expectedEvents) {
@@ -2187,6 +2195,47 @@ public class TagTest extends AbstractInstructionTest {
     }
 
     @Test
+    public void testSelectedUnwindExceptionInYieldingFinallyIsExceptional() {
+        SelectedUnwindException exception = new SelectedUnwindException();
+        TagInstrumentationTestRootNode node = parse((b) -> {
+            b.beginRoot();
+            b.beginTag(StatementTag.class);
+            b.beginTryFinally(() -> {
+                b.beginTag(StatementTag.class);
+                b.beginYield();
+                b.emitLoadConstant(123L);
+                b.endYield();
+                b.endTag(StatementTag.class);
+            });
+            b.beginTag(ExpressionTag.class);
+            b.beginThrowSelectedUnwind();
+            b.emitLoadConstant(exception);
+            b.endThrowSelectedUnwind();
+            b.endTag(ExpressionTag.class);
+            b.endTryFinally();
+            b.endTag(StatementTag.class);
+            b.endRoot();
+        });
+        List<Event> events = attachEventListener(SourceSectionFilter.newBuilder().tagIs(ExpressionTag.class,
+                        StatementTag.class).build());
+
+        ContinuationResult continuation = (ContinuationResult) node.getCallTarget().call();
+        assertEquals(123L, continuation.getResult());
+        assertEventKinds(events, EventKind.ENTER, EventKind.ENTER, EventKind.EXCEPTIONAL, EventKind.ENTER, EventKind.YIELD, EventKind.YIELD);
+        assertSame(exception, events.get(2).value());
+
+        events.clear();
+        try {
+            continuation.continueWith(456L);
+            fail("exception expected");
+        } catch (SelectedUnwindException actual) {
+            assertSame(exception, actual);
+        }
+        assertEventKinds(events, EventKind.RESUME, EventKind.RESUME, EventKind.RETURN_VALUE, EventKind.EXCEPTIONAL);
+        assertSame(exception, events.get(3).value());
+    }
+
+    @Test
     public void testYieldWithNestedRoots() {
         TagInstrumentationTestRootNode node = parse((b) -> {
             b.beginRoot();
@@ -3048,7 +3097,12 @@ public class TagTest extends AbstractInstructionTest {
 
     }
 
+    @SuppressWarnings("serial")
+    static final class SelectedUnwindException extends ControlFlowException {
+    }
+
     @GenerateBytecode(languageClass = TagTestLanguage.class, //
+                    unwindExceptions = SelectedUnwindException.class, //
                     enableQuickening = true, //
                     enableUncachedInterpreter = true,  //
                     enableTagInstrumentation = true, //
@@ -3152,6 +3206,14 @@ public class TagTest extends AbstractInstructionTest {
             @Specialization
             public static void doInt(@Bind Node node) {
                 throw new TestException(node);
+            }
+        }
+
+        @Operation
+        static final class ThrowSelectedUnwind {
+            @Specialization
+            public static void perform(SelectedUnwindException exception) {
+                throw exception;
             }
         }
 
@@ -3552,100 +3614,100 @@ public class TagTest extends AbstractInstructionTest {
         }
     }
 
-    static class TestTag1 extends Tag {
+    public static class TestTag1 extends Tag {
     }
 
-    static class TestTag2 extends Tag {
+    public static class TestTag2 extends Tag {
     }
 
-    static class TestTag3 extends Tag {
+    public static class TestTag3 extends Tag {
     }
 
-    static class TestTag4 extends Tag {
+    public static class TestTag4 extends Tag {
     }
 
-    static class TestTag5 extends Tag {
+    public static class TestTag5 extends Tag {
     }
 
-    static class TestTag6 extends Tag {
+    public static class TestTag6 extends Tag {
     }
 
-    static class TestTag7 extends Tag {
+    public static class TestTag7 extends Tag {
     }
 
-    static class TestTag8 extends Tag {
+    public static class TestTag8 extends Tag {
     }
 
-    static class TestTag9 extends Tag {
+    public static class TestTag9 extends Tag {
     }
 
-    static class TestTag10 extends Tag {
+    public static class TestTag10 extends Tag {
     }
 
-    static class TestTag11 extends Tag {
+    public static class TestTag11 extends Tag {
     }
 
-    static class TestTag12 extends Tag {
+    public static class TestTag12 extends Tag {
     }
 
-    static class TestTag13 extends Tag {
+    public static class TestTag13 extends Tag {
     }
 
-    static class TestTag14 extends Tag {
+    public static class TestTag14 extends Tag {
     }
 
-    static class TestTag15 extends Tag {
+    public static class TestTag15 extends Tag {
     }
 
-    static class TestTag16 extends Tag {
+    public static class TestTag16 extends Tag {
     }
 
-    static class TestTag17 extends Tag {
+    public static class TestTag17 extends Tag {
     }
 
-    static class TestTag18 extends Tag {
+    public static class TestTag18 extends Tag {
     }
 
-    static class TestTag19 extends Tag {
+    public static class TestTag19 extends Tag {
     }
 
-    static class TestTag20 extends Tag {
+    public static class TestTag20 extends Tag {
     }
 
-    static class TestTag21 extends Tag {
+    public static class TestTag21 extends Tag {
     }
 
-    static class TestTag22 extends Tag {
+    public static class TestTag22 extends Tag {
     }
 
-    static class TestTag23 extends Tag {
+    public static class TestTag23 extends Tag {
     }
 
-    static class TestTag24 extends Tag {
+    public static class TestTag24 extends Tag {
     }
 
-    static class TestTag25 extends Tag {
+    public static class TestTag25 extends Tag {
     }
 
-    static class TestTag26 extends Tag {
+    public static class TestTag26 extends Tag {
     }
 
-    static class TestTag27 extends Tag {
+    public static class TestTag27 extends Tag {
     }
 
-    static class TestTag28 extends Tag {
+    public static class TestTag28 extends Tag {
     }
 
-    static class TestTag29 extends Tag {
+    public static class TestTag29 extends Tag {
     }
 
-    static class TestTag30 extends Tag {
+    public static class TestTag30 extends Tag {
     }
 
-    static class TestTag31 extends Tag {
+    public static class TestTag31 extends Tag {
     }
 
-    static class TestTag32 extends Tag {
+    public static class TestTag32 extends Tag {
     }
 
     static class TestTag33 extends Tag {

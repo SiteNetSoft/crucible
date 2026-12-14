@@ -39,10 +39,13 @@ import org.graalvm.word.WordBase;
 
 import com.oracle.svm.shared.BuildPhaseProvider.AfterCompilation;
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.core.graal.meta.TypeCheckInfoProvider.TypeCheckInfo;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.core.hub.DynamicHubUtils;
+import com.oracle.svm.core.hub.DynamicHubProvider;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
-import com.oracle.svm.core.meta.SharedType;
+import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.graal.isolated.IsolatedObjectConstant;
 import com.oracle.svm.shared.util.SubstrateUtil;
@@ -60,7 +63,7 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.UnresolvedJavaType;
 import jdk.vm.ci.meta.annotation.AnnotationsInfo;
 
-public class SubstrateType implements SharedType, RuntimeAnnotated {
+public class SubstrateType implements SharedType, DynamicHubProvider, RuntimeAnnotated {
     private final JavaKind kind;
     private final DynamicHub hub;
 
@@ -133,6 +136,12 @@ public class SubstrateType implements SharedType, RuntimeAnnotated {
     @Override
     public boolean isWordType() {
         return WordBase.class.isAssignableFrom(DynamicHub.toClass(hub));
+    }
+
+    @Override
+    public TypeCheckInfo getTypeCheckInfo() {
+        DynamicHub typeHub = getHub();
+        return new TypeCheckInfo(typeHub.getTypeCheckStart(), typeHub.getTypeCheckRange(), typeHub.getTypeCheckSlot());
     }
 
     @Override
@@ -536,7 +545,7 @@ public class SubstrateType implements SharedType, RuntimeAnnotated {
         if (!isLinked()) {
             if (RuntimeClassLoading.isSupported()) {
                 // Attempt linking. Will throw LinkageError for AOT types.
-                hub.getInterpreterType().link();
+                DynamicHubUtils.getInterpreterType(hub).link();
             } else {
                 throw new LinkageError("Cannot link new type at run time: " + this);
             }

@@ -127,6 +127,7 @@ public class BytecodeDSLModel extends Template implements PrettyPrintable {
 
     public DeclaredType languageClass;
     public String languageId;
+    public List<TypeMirror> unwindExceptions;
     public boolean enableUncachedInterpreter;
     public String defaultUncachedThreshold;
     public DSLExpression defaultUncachedThresholdExpression;
@@ -135,7 +136,7 @@ public class BytecodeDSLModel extends Template implements PrettyPrintable {
     public boolean allowUnsafe;
     public boolean enableYield;
     public boolean enableMaterializedLocalAccesses;
-    public boolean storeBciInFrame;
+    public BytecodeIndexMode bytecodeIndexMode;
     public boolean captureFramesForTrace;
     public boolean bytecodeDebugListener;
     public boolean additionalAssertions;
@@ -149,10 +150,23 @@ public class BytecodeDSLModel extends Template implements PrettyPrintable {
     public boolean enableTailCallHandlers;
     public boolean enableCompressedSources;
 
+    public enum BytecodeIndexMode {
+        FRAME,
+        CACHED_NODE,
+        MANUAL,
+        NONE,
+    }
+
     public enum LoadIllegalLocalStrategy {
         FRAME_SLOT_TYPE_EXCEPTION,
         DEFAULT_VALUE,
         CUSTOM_EXCEPTION
+    }
+
+    public enum RegistrationMode {
+        DEFAULT,
+        OPTIONAL_BUILTIN,
+        FALLBACK
     }
 
     public LoadIllegalLocalStrategy loadIllegalLocalStrategy;
@@ -169,6 +183,7 @@ public class BytecodeDSLModel extends Template implements PrettyPrintable {
             NODE,
             BYTECODE_NODE,
             BYTECODE_LOCATION,
+            BYTECODE_INDEX,
             LOCAL_VARIABLE
         }
 
@@ -413,16 +428,17 @@ public class BytecodeDSLModel extends Template implements PrettyPrintable {
     }
 
     public OperationModel operation(OperationKind kind, String name, String javadoc, String builderName) {
-        return operation(kind, name, javadoc, builderName, false);
+        return operation(kind, name, javadoc, builderName, RegistrationMode.DEFAULT);
     }
 
-    public OperationModel operation(OperationKind kind, String name, String javadoc, String builderName, boolean optionalBuiltin) {
+    public OperationModel operation(OperationKind kind, String name, String javadoc, String builderName, RegistrationMode registrationMode) {
         if (operations.containsKey(name)) {
-            if (optionalBuiltin) {
-                addSuppressableWarning(TruffleSuppressedWarnings.HIDE_BUILTIN, "Custom operation with name %s conflicts with a built-in operation with the same name. " +
+            switch (registrationMode) {
+                case DEFAULT -> addError("Multiple operations declared with name %s. Operation names must be distinct.", name);
+                case OPTIONAL_BUILTIN -> addSuppressableWarning(TruffleSuppressedWarnings.HIDE_BUILTIN, "Custom operation with name %s conflicts with a built-in operation with the same name. " +
                                 "The built-in operation will not be generated. ", name);
-            } else {
-                addError("Multiple operations declared with name %s. Operation names must be distinct.", name);
+                case FALLBACK -> {
+                }
             }
             return null;
         }
@@ -1033,8 +1049,17 @@ public class BytecodeDSLModel extends Template implements PrettyPrintable {
     }
 
     public boolean needsBciSlot() {
-        // Uncached does not use nodes, so the bci is necessary for identifying locations.
-        return enableUncachedInterpreter || storeBciInFrame;
+        return bytecodeIndexMode == BytecodeIndexMode.FRAME || bytecodeIndexMode == BytecodeIndexMode.MANUAL ||
+                        (bytecodeIndexMode == BytecodeIndexMode.CACHED_NODE && enableUncachedInterpreter);
+    }
+
+    public boolean storesBytecodeIndex(boolean uncached) {
+        return bytecodeIndexMode == BytecodeIndexMode.FRAME ||
+                        (bytecodeIndexMode == BytecodeIndexMode.CACHED_NODE && uncached);
+    }
+
+    public boolean supportsBytecodeIndexAccess() {
+        return bytecodeIndexMode == BytecodeIndexMode.FRAME || bytecodeIndexMode == BytecodeIndexMode.MANUAL;
     }
 
     public boolean localAccessesNeedLocalIndex() {
@@ -1045,12 +1070,12 @@ public class BytecodeDSLModel extends Template implements PrettyPrintable {
     public boolean materializedLocalAccessesNeedLocalIndex() {
         // With block scoping, we need a local index to resolve boxing elimination tags. We also use
         // it to do liveness checks when the bci is stored in the frame.
-        return enableMaterializedLocalAccesses && enableBlockScoping && (usesBoxingElimination() || storeBciInFrame);
+        return enableMaterializedLocalAccesses && enableBlockScoping && (usesBoxingElimination() || bytecodeIndexMode == BytecodeIndexMode.FRAME);
     }
 
     public boolean canValidateMaterializedLocalLiveness() {
         // We can check local liveness in materialized accesses if the bci is stored in the frame.
-        return enableBlockScoping && storeBciInFrame;
+        return enableBlockScoping && bytecodeIndexMode == BytecodeIndexMode.FRAME;
     }
 
     @Override

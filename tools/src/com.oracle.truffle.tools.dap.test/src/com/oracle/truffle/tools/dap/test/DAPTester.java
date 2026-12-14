@@ -160,7 +160,7 @@ public final class DAPTester {
         return new String(readMessageBytes(handler.getInputStream()));
     }
 
-    private static byte[] readMessageBytes(InputStream in) throws IOException {
+    static byte[] readMessageBytes(InputStream in) throws IOException {
         StringBuilder line = new StringBuilder();
         int contentLength = -1;
         while (true) {
@@ -180,7 +180,7 @@ public final class DAPTester {
                 } else {
                     // Two consecutive newlines start the message content
                     if (contentLength < 0) {
-                        throw new IOException("Error while processing an incomming message: Missing header " + CONTENT_LENGTH_HEADER + " in input.");
+                        throw new IOException("Error while processing an incoming message: Missing header " + CONTENT_LENGTH_HEADER + " in input.");
                     } else {
                         // Read the message
                         byte[] buffer = new byte[contentLength];

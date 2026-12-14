@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -132,7 +132,7 @@ import jdk.graal.compiler.nodes.loop.DerivedInductionVariable;
 import jdk.graal.compiler.nodes.loop.DerivedOffsetInductionVariable;
 import jdk.graal.compiler.nodes.loop.InductionVariable;
 import jdk.graal.compiler.nodes.loop.Loop;
-import jdk.graal.compiler.nodes.loop.OriginalLimitCheckedIV;
+import jdk.graal.compiler.loop.phases.CountedStripMiningUtility;
 import jdk.graal.compiler.nodes.memory.AddressableMemoryAccess;
 import jdk.graal.compiler.nodes.memory.FloatableThreadLocalAccess;
 import jdk.graal.compiler.nodes.memory.FloatingReadNode;
@@ -144,6 +144,7 @@ import jdk.graal.compiler.nodes.memory.ReadNode;
 import jdk.graal.compiler.nodes.memory.WriteNode;
 import jdk.graal.compiler.nodes.memory.address.AddressNode;
 import jdk.graal.compiler.nodes.memory.address.OffsetAddressNode;
+import jdk.graal.compiler.nodes.spi.Canonicalizable;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
 import jdk.graal.compiler.nodes.spi.Virtualizable;
 import jdk.graal.compiler.nodes.spi.VirtualizableAllocation;
@@ -151,6 +152,7 @@ import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionType;
 import jdk.graal.compiler.phases.common.FloatingReadPhase;
+import jdk.graal.compiler.phases.common.OptimizeDivPhase;
 import jdk.graal.compiler.phases.common.util.LoopUtility;
 import jdk.graal.compiler.replacements.DefaultJavaLoweringProvider;
 import jdk.graal.compiler.replacements.arraycopy.ArrayCopyWithDelayedLoweringNode;
@@ -181,27 +183,40 @@ public final class LoopVectorizationAnalysis {
     }
 
     /**
-     * Detect whether the given loop is vectorizable. This can be used at any point before
-     * {@link LoopVectorizationPhase} to predict vectorizability, including in the high tier. Before
-     * actual loop vectorization, the result of this method is based on heuristics and is not
-     * guaranteed to be precise. Especially before {@link FloatingReadPhase} this analysis makes
-     * optimistic assumptions about the future shape of the loop.
+     * Analyzes whether the loop can be vectorized, either as an early prediction or at the point of
+     * vectorization. For example:
      *
-     * @param loop the loop to be checked for vectorizability
-     * @param preVectorizationCheck {@code true} iff this check is run by a phase prior to actual
-     *            loop vectorization
-     * @param providers a {@link CoreProviders} instance
+     * <pre>
+     * for (int i = 0; (long) i &lt; limit; i++) {
+     *     array[i] = i;
+     * }
+     * </pre>
      *
-     * @return {@code null} if the loop is not vectorizable, a valid non-{@code null}
-     *         {@link VectorizableLoopInfo} otherwise
+     * Here {@code i} is the int root IV and {@code (long) i} is the checked IV. An early analysis can
+     * recognize vectorizable stores before all required counter checks are established. Actual vectorization
+     * must also establish that the int updates do not overflow; the long conversion alone cannot do that.
+     *
+     * <p>With {@code preVectorizationCheck}, the result predicts a later graph and is not guaranteed to
+     * remain valid. In particular, before {@link FloatingReadPhase}, it makes optimistic assumptions about
+     * the eventual loop shape. Recheck at vectorization time.
+     *
+     * <p>This analysis can change the graph. While floating guards are allowed, it may create overflow guards
+     * and prepare a guarded limit for the supported widened-counter loop, even if a subsequent check rejects
+     * vectorization. Callers must not assume that a null result leaves the graph unchanged.
+     *
+     * <p>Phases deciding whether to preserve a loop from scalar optimizations should use {@link
+     * VectorLoopUtility#potentialVectorLoop}, which honors the scalar-loop protection option. This analysis
+     * itself is independent of that option; callers choose whether the classification should affect their
+     * optimization.
+     *
+     * @param loop the loop to analyze
+     * @param preVectorizationCheck whether this is an early prediction rather than the actual vectorization
+     * check
+     * @param providers compiler services used by the analysis
+     * @return {@code null} if the loop is not vectorizable, otherwise its {@link VectorizableLoopInfo}
      */
     public static VectorizableLoopInfo detectVectorizableLoop(Loop loop, boolean preVectorizationCheck, CoreProviders providers) {
         StructuredGraph graph = loop.loopBegin().graph();
-
-        if (preVectorizationCheck && !VectorLoopUtility.Options.RespectVectorization.getValue(graph.getOptions())) {
-            GraalError.shouldNotReachHere(
-                            "Pre-vectorization checks should not call detectVectorizableLoop directly if RespectVectorization is false; use VectorLoopUtility.potentialVectorLoop instead");
-        }
 
         final boolean beforeHighTierLowering = graph.isBeforeStage(StageFlag.HIGH_TIER_LOWERING);
         final boolean beforeGuardMovement = GraalOptions.SpeculativeGuardMovement.getValue(graph.getOptions()) && graph.isBeforeStage(StageFlag.GUARD_MOVEMENT);
@@ -300,6 +315,13 @@ public final class LoopVectorizationAnalysis {
             if (node instanceof ReachabilityFenceNode && VectorizeReachabilityFences.getValue(graph.getOptions())) {
                 ReachabilityFenceNode fence = (ReachabilityFenceNode) node;
                 for (Node input : fence.inputs()) {
+                    if (loop.isOutsideLoop(input)) {
+                        /*
+                         * An invariant input becomes a FillVectorNode and is converted back to a
+                         * scalar by VectorReachabilityFenceNode during vector simplification.
+                         */
+                        continue;
+                    }
                     if (!isVectorizableComputationRoot(input, loop, arch, preVectorizationCheck, null)) {
                         return null;
                     }
@@ -413,6 +435,7 @@ public final class LoopVectorizationAnalysis {
                  */
                 if (graph.getGuardsStage().allowsFloatingGuards()) {
                     loop.counted().createOverFlowGuard();
+                    loop.counted().prepareRootOverflowGuard();
                 }
 
                 if ((seenSafepoint || vectDeopt) && seenObjectWrite) {
@@ -510,6 +533,14 @@ public final class LoopVectorizationAnalysis {
             }
             if (!(loop.counted().counterNeverOverflows() || loop.counted().getOverFlowGuard() != null)) {
                 debug.log(DebugContext.DETAILED_LEVEL, "loop counter might overflow");
+                return false;
+            }
+            // For for (int i = 0; (long) i < limit; i++), the checked long conversion fits even if the int
+            // root i overflows. A limit above MAX_VALUE can therefore invalidate the count used to form
+            // vector iterations. When the IVs differ, require a separate proof for i before vectorizing.
+            InductionVariable rootIV = loop.counted().getLimitCheckedIV().getRootIV();
+            if (rootIV != loop.counted().getLimitCheckedIV() && !loop.counted().ivCanNeverOverflow(rootIV)) {
+                debug.log(DebugContext.DETAILED_LEVEL, "loop counter's root induction variable might overflow");
                 return false;
             }
             if (hasObjectPhi(loop)) {
@@ -693,11 +724,7 @@ public final class LoopVectorizationAnalysis {
     private static boolean isCounterIVHiddenBehindStripMining(Loop loop, InductionVariable currentIV, InductionVariable counterIV) {
         return loop.loopBegin().isCountedStripMinedInner() && loop.parent() != null && currentIV instanceof DerivedOffsetInductionVariable offsetIV &&
                         offsetIV.getBase() == counterIV && offsetIV.valueNode() instanceof AddNode &&
-                        isOriginalLimitCheckedIV(offsetIV.getOffset(), loop.parent());
-    }
-
-    private static boolean isOriginalLimitCheckedIV(ValueNode value, Loop loop) {
-        return loop.loopBegin().isCountedStripMinedOuter() && value instanceof OriginalLimitCheckedIV && value instanceof ValuePhiNode phi && phi.merge() == loop.loopBegin();
+                        CountedStripMiningUtility.isOriginalLimitCheckedIV(offsetIV.getOffset(), loop.parent());
     }
 
     /**
@@ -1015,9 +1042,16 @@ public final class LoopVectorizationAnalysis {
         NodeFlood flood = inputFlood != null ? inputFlood : new NodeFlood(value.graph());
         flood.add(value);
         for (Node node : flood) {
-            if (node instanceof ValueNode && ((ValueNode) node).stamp(NodeView.DEFAULT) instanceof SimdStamp) {
-                loop.loopBegin().getDebug().log(DebugContext.DETAILED_LEVEL, "can't vectorize SIMD value %s", node);
-                return false;
+            if (node instanceof ValueNode valueNode) {
+                Stamp stamp = valueNode.stamp(NodeView.DEFAULT);
+                if (stamp instanceof SimdStamp) {
+                    loop.loopBegin().getDebug().log(DebugContext.DETAILED_LEVEL, "can't vectorize SIMD value %s", node);
+                    return false;
+                }
+                if (!arch.supportsObjectVectorization() && stamp instanceof AbstractObjectStamp) {
+                    loop.loopBegin().getDebug().log(DebugContext.DETAILED_LEVEL, "can't vectorize object value %s", node);
+                    return false;
+                }
             }
             if (loop.isOutsideLoop(node)) {
                 continue;
@@ -1075,12 +1109,8 @@ public final class LoopVectorizationAnalysis {
                 loop.loopBegin().getDebug().log(DebugContext.DETAILED_LEVEL, "can't vectorize phi %s flowing to %s", node, value);
                 return false;
             }
-            if (node instanceof FloatingIntegerDivRemNode && ((FloatingIntegerDivRemNode<?>) node).getGuard() != null) {
-                // inner nodes with guard edges are not vectorizable currently
-                return false;
-            }
             if (isDivRem(node)) {
-                if (isSimdifiableDivRemByConstant(node, arch)) {
+                if (isSimdifiableDivRemByConstant(node, arch, preVectorizationCheck)) {
                     flood.addAll(node.inputs());
                     continue;
                 } else {
@@ -1098,7 +1128,7 @@ public final class LoopVectorizationAnalysis {
                 flood.addAll(node.inputs());
                 continue;
             }
-            if (isSimdifiableDivRemByConstant(node, arch)) {
+            if (isSimdifiableDivRemByConstant(node, arch, preVectorizationCheck)) {
                 flood.addAll(node.inputs());
                 continue;
             }
@@ -1199,31 +1229,45 @@ public final class LoopVectorizationAnalysis {
     }
 
     @SuppressWarnings("unused")
-    private static boolean isSimdifiableDivRemByConstant(Node value, VectorArchitecture arch) {
+    private static boolean isSimdifiableDivRemByConstant(Node value, VectorArchitecture arch, boolean preVectorizationCheck) {
         ValueNode divisorNode = null;
         Stamp stamp = null;
+        Canonicalizable.Binary<ValueNode> divRemNode = null;
         if (value instanceof IntegerDivRemNode) {
+            divRemNode = (IntegerDivRemNode) value;
             divisorNode = ((IntegerDivRemNode) value).getY();
             stamp = ((IntegerDivRemNode) value).stamp(NodeView.DEFAULT);
         } else if (value instanceof FloatingIntegerDivRemNode) {
+            divRemNode = (FloatingIntegerDivRemNode<?>) value;
             divisorNode = ((FloatingIntegerDivRemNode<?>) value).getY();
             stamp = ((FloatingIntegerDivRemNode<?>) value).stamp(NodeView.DEFAULT);
         }
         if (divisorNode != null && divisorNode.isJavaConstant()) {
             long divisor = divisorNode.asJavaConstant().asLong();
-            if (CodeUtil.isPowerOf2(divisor)) {
+            boolean powerOfTwo = CodeUtil.isPowerOf2(divisor);
+            boolean guarded = value instanceof FloatingIntegerDivRemNode<?> divRem && divRem.getGuard() != null;
+            boolean willOptimize = (guarded || !powerOfTwo) && GraalOptions.OptimizeDiv.getValue(value.getOptions()) &&
+                            OptimizeDivPhase.isDivByNonZeroConstantNonOverflowingAbs(divRemNode);
+            if (guarded && (!preVectorizationCheck || !willOptimize)) {
+                // inner nodes with guard edges are not vectorizable currently
+                return false;
+            }
+            if (powerOfTwo) {
                 // This will be expanded to some shifting/masking and simple arithmetic.
                 return true;
-            } else if (arch != null) {
+            } else if (arch != null && willOptimize) {
                 // Division by a constant can be optimized to multiplication by a magic constant and
                 // some further fiddling. However, the multiplication needs the *high* bits. Try to
                 // predict how this will be optimized. If the div/rem is on int or smaller, it uses
-                // a long multiply; if it's a long div/rem, it uses mulHigh.
+                // a long multiply; if it's a long div/rem, it uses mulHigh. Both expansions also
+                // require an arithmetic long shift.
                 Stamp divRemStamp = stamp;
                 Stamp longStamp = StampFactory.forKind(JavaKind.Long);
                 ArithmeticOpTable longTable = ArithmeticOpTable.forStamp(longStamp);
-                ArithmeticOpTable.Op op = (PrimitiveStamp.getBits(divRemStamp) <= 32 ? longTable.getMul() : longTable.getMulHigh());
-                return arch.getSupportedVectorArithmeticLength(longStamp, arch.getMaxVectorLength(longStamp), op) > 1;
+                ArithmeticOpTable.Op multiply = (PrimitiveStamp.getBits(divRemStamp) <= 32 ? longTable.getMul() : longTable.getMulHigh());
+                int maxLength = arch.getMaxVectorLength(longStamp);
+                return arch.getSupportedVectorArithmeticLength(longStamp, maxLength, multiply) > 1 &&
+                                (!guarded || arch.getSupportedVectorArithmeticLength(longStamp, maxLength, longTable.getShr()) > 1);
             }
         }
 
@@ -1252,11 +1296,7 @@ public final class LoopVectorizationAnalysis {
         if (value instanceof ValueNode && ((ValueNode) value).stamp(NodeView.DEFAULT) instanceof SimdStamp) {
             return false;
         }
-        if (value instanceof FloatingIntegerDivRemNode && ((FloatingIntegerDivRemNode<?>) value).getGuard() != null) {
-            // inner nodes with guard edges are not vectorizable currently
-            return false;
-        }
-        if (isDivRem(value) && !isSimdifiableDivRemByConstant(value, arch)) {
+        if (isDivRem(value) && !isSimdifiableDivRemByConstant(value, arch, preVectorizationCheck)) {
             return false;
         }
         if (preVectorizationCheck && value instanceof FloatConvertNode floatConvert) {

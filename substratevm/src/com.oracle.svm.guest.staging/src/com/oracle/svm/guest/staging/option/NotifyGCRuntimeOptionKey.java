@@ -24,9 +24,10 @@
  */
 package com.oracle.svm.guest.staging.option;
 
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
-import com.oracle.svm.guest.staging.GuestStagingDependencyBridge;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
 /**
@@ -37,15 +38,16 @@ public class NotifyGCRuntimeOptionKey<T> extends RuntimeOptionKey<T> {
         super(defaultValue, flags);
     }
 
-    public NotifyGCRuntimeOptionKey(T defaultValue, Consumer<RuntimeOptionKey<T>> validation, RuntimeOptionKeyFlag... flags) {
-        super(defaultValue, validation, flags);
+    public NotifyGCRuntimeOptionKey(T defaultValue, BiConsumer<RuntimeOptionKey<T>, T> beforeValueUpdateValidation, Consumer<? super RuntimeOptionKey<T>> afterParsingValidation,
+                    RuntimeOptionKeyFlag... flags) {
+        super(defaultValue, beforeValueUpdateValidation, afterParsingValidation, flags);
     }
 
     @Override
     protected void afterValueUpdate() {
         super.afterValueUpdate();
         if (!SubstrateUtil.HOSTED) {
-            GuestStagingDependencyBridge.singleton().heapOptionValueChanged(this);
+            Heap.getHeap().optionValueChanged(this);
         }
     }
 }

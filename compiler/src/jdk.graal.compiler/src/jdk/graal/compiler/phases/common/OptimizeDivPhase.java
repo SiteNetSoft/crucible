@@ -132,7 +132,12 @@ public class OptimizeDivPhase extends BasePhase<CoreProviders> {
         return 5.0f;
     }
 
-    protected static boolean isDivByNonZeroConstantNonOverflowingAbs(Canonicalizable.Binary<ValueNode> divRemNode) {
+    /**
+     * Determines whether this phase will replace {@code divRemNode} with equivalent arithmetic.
+     * This requires a nonzero constant divisor whose absolute value is representable in its integer
+     * type.
+     */
+    public static boolean isDivByNonZeroConstantNonOverflowingAbs(Canonicalizable.Binary<ValueNode> divRemNode) {
         if (divRemNode.getY().isConstant()) {
             ValueNode divisor = divRemNode.getY();
             long constantVal = divisor.asJavaConstant().asLong();
@@ -170,6 +175,8 @@ public class OptimizeDivPhase extends BasePhase<CoreProviders> {
             // not found, create a new one (will be optimized away later)
             ValueNode div = rem.graph().addOrUniqueWithInputs(createDiv(rem));
             if (div instanceof FixedNode) {
+                // Preserve the deoptimization state when running after frame state assignment.
+                ((IntegerDivRemNode) div).setStateBefore(rem.stateBefore());
                 rem.graph().addAfterFixed(rem, (FixedNode) div);
             }
             return div;

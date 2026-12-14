@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -40,15 +40,16 @@ import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.code.CodeInfoQueryResult;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.graal.nodes.WriteStackPointerNode;
-import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
 import com.oracle.svm.core.heap.StoredContinuation;
 import com.oracle.svm.core.heap.StoredContinuationAccess;
-import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.core.stack.JavaFrame;
 import com.oracle.svm.core.stack.JavaFrames;
 import com.oracle.svm.core.stack.JavaStackWalk;
 import com.oracle.svm.core.stack.JavaStackWalker;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
@@ -72,13 +73,19 @@ public class ContinuationSupport {
     public static final int FREEZE_PINNED_NATIVE = 3;
     public static final int FREEZE_YIELDING = -2;
 
+    /**
+     * {@link KnownIntrinsics#farReturn} must return this value as a boxed integer. Boxing is unsafe
+     * in the uninterruptible return path, so the value is boxed at image build time.
+     */
+    private static final Integer BOXED_FREEZE_OK = FREEZE_OK;
+
     private long ipOffset;
 
     @Platforms(Platform.HOSTED_ONLY.class)
     protected ContinuationSupport() {
     }
 
-    @Fold
+    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
     public static ContinuationSupport singleton() {
         return ImageSingletons.lookup(ContinuationSupport.class);
     }
@@ -124,7 +131,7 @@ public class ContinuationSupport {
         // Code must not rely on remaining uninterruptible until after frames were copied.
         CodePointer enterIP = singleton().copyFrames(storedCont, topSP, preparedData);
         patchStackAddressesInCopiedFrames(storedCont, enterIP, topSP);
-        KnownIntrinsics.farReturn(FREEZE_OK, topSP, enterIP, false);
+        KnownIntrinsics.farReturn(BOXED_FREEZE_OK, topSP, enterIP, false);
     }
 
     @Uninterruptible(reason = "Copies stack frames containing references.")

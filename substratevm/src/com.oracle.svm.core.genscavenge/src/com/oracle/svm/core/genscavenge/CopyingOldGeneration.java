@@ -35,7 +35,7 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.core.genscavenge.GCImpl.ChunkReleaser;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
-import com.oracle.svm.core.heap.ObjectVisitor;
+import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.shared.Uninterruptible;
 
@@ -113,6 +113,12 @@ final class CopyingOldGeneration extends OldGeneration {
     @Override
     void releaseSpaces(ChunkReleaser chunkReleaser) {
         getFromSpace().releaseChunks(chunkReleaser);
+    }
+
+    @Override
+    void clean(boolean cleanUnusedMemory, boolean cleanFillerObjectMemory) {
+        getFromSpace().clean(cleanUnusedMemory, cleanFillerObjectMemory);
+        getToSpace().clean(cleanUnusedMemory, cleanFillerObjectMemory);
     }
 
     @Override

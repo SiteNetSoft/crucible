@@ -64,6 +64,7 @@ import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.shared.util.VMError.HostedError;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.options.Option;
+import jdk.graal.compiler.vmaccess.guest.HostProxyException;
 import jdk.vm.ci.meta.MetaAccessProvider;
 
 /**
@@ -139,6 +140,7 @@ public class FeatureHandler extends FeatureHandlerBase {
         for (Class<?> featureClass : automaticFeatures) {
             registerFeature(featureClass, specificClassProvider, access, onRegistrationAccess, false, printFeatures);
         }
+        afterAutomaticFeaturesRegistered(specificClassProvider, access, onRegistrationAccess, printFeatures);
         VMError.guarantee(!containsFeature(GuestFeatureDispatchFeature.class), "GuestFeatureDispatchFeature must not be registered transitively.");
         registerFeature(GuestFeatureDispatchFeature.class, specificClassProvider, access, onRegistrationAccess, false, printFeatures);
 
@@ -181,6 +183,12 @@ public class FeatureHandler extends FeatureHandlerBase {
                 dumpAllFeatures(out);
             });
         }
+    }
+
+    /** Hook invoked after automatic feature registration and before guest feature dispatch. */
+    @SuppressWarnings("unused")
+    protected void afterAutomaticFeaturesRegistered(Function<Class<?>, Class<?>> specificClassProvider, Feature.IsInConfigurationAccess access,
+                    Feature.OnRegistrationAccess onRegistrationAccess, boolean printFeatures) {
     }
 
     @Override
@@ -275,8 +283,8 @@ public class FeatureHandler extends FeatureHandlerBase {
 
     private static Throwable tryUnwrapWellKnownException(Throwable throwable) {
         Throwable cause = null;
-        if (throwable instanceof InvocationTargetException invocationException) {
-            cause = invocationException.getCause();
+        if (throwable instanceof InvocationTargetException || throwable instanceof HostProxyException) {
+            cause = throwable.getCause();
         }
         return isWellKnownException(cause) ? cause : throwable;
     }

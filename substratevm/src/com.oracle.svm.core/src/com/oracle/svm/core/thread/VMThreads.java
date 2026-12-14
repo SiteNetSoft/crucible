@@ -43,7 +43,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.isolated.IsolatedCompileClient;
 import com.oracle.svm.core.graal.isolated.IsolatedCompileContext;
-import com.oracle.svm.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.core.graal.MemoryBarriers;
@@ -53,7 +53,7 @@ import com.oracle.svm.core.locks.VMLockSupport;
 import com.oracle.svm.core.locks.VMMutex;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.core.memory.UntrackedNullableNativeMemory;
-import com.oracle.svm.core.stack.StackOverflowCheck;
+import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.core.threadlocal.VMThreadLocalSupport;
 import com.oracle.svm.shared.util.UnsignedUtils;
 import com.oracle.svm.guest.staging.c.function.CEntryPointErrors;
@@ -61,7 +61,7 @@ import com.oracle.svm.guest.staging.c.function.CFunctionOptions;
 import com.oracle.svm.guest.staging.core.thread.OSThreadHandle;
 import com.oracle.svm.guest.staging.core.thread.OSThreadId;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBytes;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBoolean;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalInt;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalWord;
@@ -134,6 +134,8 @@ public abstract class VMThreads {
     public static final FastThreadLocalWord<OSThreadId> OSThreadIdTL = FastThreadLocalFactory.createWord("VMThreads.OSThreadIdTL");
     public static final FastThreadLocalWord<OSThreadHandle> OSThreadHandleTL = FastThreadLocalFactory.createWord("VMThreads.OSThreadHandleTL");
     public static final FastThreadLocalWord<Isolate> IsolateTL = FastThreadLocalFactory.createWord("VMThreads.IsolateTL");
+    /** Cached for native entry paths that have not restored the code base register yet. */
+    public static final FastThreadLocalWord<Pointer> CodeBaseTL = FastThreadLocalFactory.createWord("VMThreads.CodeBaseTL");
     /** The highest stack address. 0 if not available on this platform. */
     public static final FastThreadLocalWord<UnsignedWord> StackBase = FastThreadLocalFactory.createWord("VMThreads.StackBase");
     /**
@@ -146,7 +148,7 @@ public abstract class VMThreads {
      * started thread which was attached to the isolate. This distinction determines the teardown
      * process for the thread.
      */
-    private static final FastThreadLocalBytes<Pointer> StartedByCurrentIsolate = FastThreadLocalFactory.createBytes(() -> 1, "VMThreads.StartedByCurrentIsolate");
+    private static final FastThreadLocalBoolean StartedByCurrentIsolate = FastThreadLocalFactory.createBoolean("VMThreads.StartedByCurrentIsolate");
 
     private static final int STATE_UNINITIALIZED = 0;
     private static final int STATE_FAILED = 1;
@@ -207,8 +209,8 @@ public abstract class VMThreads {
     private static final FastThreadLocalWord<Pointer> unalignedIsolateThreadMemoryTL = FastThreadLocalFactory.createWord("VMThreads.unalignedIsolateThreadMemoryTL");
 
     /**
-     * Allocate native memory for a {@link IsolateThread}. The returned memory must be initialized
-     * to 0.
+     * Allocate zeroed native memory for a {@link IsolateThread} and initialize its metadata. The
+     * current isolate's base registers must already be initialized.
      */
     @Uninterruptible(reason = "Thread state not set up.")
     public IsolateThread allocateIsolateThread() {
@@ -229,6 +231,9 @@ public abstract class VMThreads {
 
         IsolateThread isolateThread = (IsolateThread) UnsignedUtils.roundUp(memory, alignment);
         unalignedIsolateThreadMemoryTL.set(isolateThread, memory);
+        if (SubstrateOptions.useRelativeCodePointers()) {
+            CodeBaseTL.set(isolateThread, KnownIntrinsics.codeBase());
+        }
 
         /* Initialize the data structures for thread-local handshakes. */
         if (!ThreadLocalHandshake.initializeThreadLocalData(isolateThread)) {
@@ -245,7 +250,7 @@ public abstract class VMThreads {
     public void initializeNewlyStartedThread(IsolateThread thread, Isolate isolate) {
         assert StatusSupport.isStatusCreated(thread) : "Status should be initialized on creation.";
         IsolateTL.set(thread, isolate);
-        StartedByCurrentIsolate.getAddress(thread).writeByte(0, (byte) 1);
+        StartedByCurrentIsolate.set(thread, true);
     }
 
     @Uninterruptible(reason = "Thread state no longer set up.")
@@ -320,7 +325,7 @@ public abstract class VMThreads {
         }
 
         /* Set well-known thread-local values before publishing the thread. */
-        StartedByCurrentIsolate.getAddress().writeByte(0, (byte) (startedByCurrentIsolate ? 1 : 0));
+        StartedByCurrentIsolate.set(startedByCurrentIsolate);
         OSThreadIdTL.set(getCurrentOSThreadId());
         OSThreadHandleTL.set(getCurrentOSThreadHandle());
 
@@ -450,7 +455,7 @@ public abstract class VMThreads {
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static boolean wasStartedByCurrentIsolate(IsolateThread thread) {
-        return StartedByCurrentIsolate.getAddress(thread).readByte(0) != 0;
+        return StartedByCurrentIsolate.get(thread);
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)

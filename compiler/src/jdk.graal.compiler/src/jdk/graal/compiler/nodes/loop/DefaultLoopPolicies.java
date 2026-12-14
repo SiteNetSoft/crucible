@@ -60,6 +60,7 @@ import jdk.graal.compiler.graph.NodeBitMap;
 import jdk.graal.compiler.nodes.AbstractBeginNode;
 import jdk.graal.compiler.nodes.ControlSplitNode;
 import jdk.graal.compiler.nodes.FixedNode;
+import jdk.graal.compiler.nodes.IfNode;
 import jdk.graal.compiler.nodes.Invoke;
 import jdk.graal.compiler.nodes.LoopBeginNode;
 import jdk.graal.compiler.nodes.ProfileData;
@@ -75,6 +76,9 @@ import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionType;
 import jdk.graal.compiler.options.OptionValues;
+import jdk.graal.compiler.loop.phases.LoopInversionPhase;
+import jdk.graal.compiler.vector.phases.LoopVectorizationAnalysis;
+import jdk.graal.compiler.vector.phases.VectorLoopUtility;
 
 public class DefaultLoopPolicies implements LoopPolicies {
 
@@ -88,9 +92,9 @@ public class DefaultLoopPolicies implements LoopPolicies {
         public static final OptionKey<Double> LoopUnswitchFrequencyBoost = new OptionKey<>(40.0);
         @Option(help = "Minimum value for the frequency factor of an invariant.", type = OptionType.Debug)
         public static final OptionKey<Double> LoopUnswitchFrequencyMinFactor = new OptionKey<>(0.05);
-        @Option(help = "Maximun value for the frequency factor of an invariant.", type = OptionType.Debug)
+        @Option(help = "Maximum value for the frequency factor of an invariant.", type = OptionType.Debug)
         public static final OptionKey<Double> LoopUnswitchFrequencyMaxFactor = new OptionKey<>(0.95);
-        @Option(help = "Lower bound for the minimun frequency of an invariant condition to be unswitched.", type = OptionType.Debug)
+        @Option(help = "Lower bound for the minimum frequency of an invariant condition to be unswitched.", type = OptionType.Debug)
         public static final OptionKey<Double> LoopUnswitchMinSplitFrequency = new OptionKey<>(1.0);
         @Option(help = "Default frequency for loops with unknown local frequency.", type = OptionType.Debug)
         public static final OptionKey<Double> DefaultLoopFrequency = new OptionKey<>(100.0);
@@ -110,7 +114,44 @@ public class DefaultLoopPolicies implements LoopPolicies {
         public static final OptionKey<Boolean> PartialUnrollSinkBranches = new OptionKey<>(false);
         @Option(help = "Print each loop that PartialUnrollSinkBranches would let the partial unroller take, without unrolling it.", type = OptionType.Debug)
         public static final OptionKey<Boolean> PartialUnrollSinkBranchesReport = new OptionKey<>(false);
+        @Option(help = "Allow inversion of vectorizable loops.", type = OptionType.Debug) public static final OptionKey<Boolean> InvertVectorizableLoops = new OptionKey<>(false);
+        @Option(help = "Allow inversion of loops with multiple backedges.", type = OptionType.Debug) public static final OptionKey<Boolean> InvertMultiEndLoops = new OptionKey<>(false);
+        @Option(help = "Allow inversion of non-leaf loops.", type = OptionType.Debug) public static final OptionKey<Boolean> InvertNonLeafLoops = new OptionKey<>(false);
         // @formatter:on
+    }
+
+    @Override
+    public boolean shouldInvert(Loop loop, IfNode controlSplit, CoreProviders providers) {
+        if (!LoopInversionPhase.canInvert(loop)) {
+            return false;
+        }
+        if (!loop.loopBegin().isNonCountedStripMinedInner()) {
+            if (!Options.InvertMultiEndLoops.getValue(controlSplit.getOptions())) {
+                /*
+                 * Loop inversion and multi-end loops: Inverting multi-end loops can cause
+                 * performance slowdowns. This can happen because inverting such loops requires to
+                 * merge the loop ends. If a loop has a very short fast-path inside the loop before
+                 * inversion, the merging of loop ends after inversion can result in the fast path
+                 * now needing to perform an additional jump (to the merge before jumping to the
+                 * header again). This can create performance slowdowns.
+                 */
+                if (loop.loopBegin().getLoopEndCount() > 1) {
+                    return false;
+                }
+            }
+        }
+        if (loop.loopBegin().isPreLoop() || loop.loopBegin().isPostLoop()) {
+            // Do not invert pre or post loops
+            return false;
+        }
+        if (!Options.InvertNonLeafLoops.getValue(controlSplit.getOptions()) && !loop.getCFGLoop().getChildren().isEmpty()) {
+            return false;
+        }
+        if (!Options.InvertVectorizableLoops.getValue(controlSplit.getOptions()) && VectorLoopUtility.Options.RespectVectorization.getValue(controlSplit.getOptions()) &&
+                        LoopVectorizationAnalysis.detectVectorizableLoop(loop, true, providers) != null) {
+            return false;
+        }
+        return true;
     }
 
     @Override
@@ -436,7 +477,7 @@ public class DefaultLoopPolicies implements LoopPolicies {
             maxDiff = min(maxDiff, LoopUnswitchMaxIncrease.getValue(options));
             return min(maxDiff, remainingGraphSpace);
         } catch (ArithmeticException e) {
-            return remainingGraphSpace;
+            return min(LoopUnswitchMaxIncrease.getValue(options), remainingGraphSpace);
         }
     }
 
@@ -584,7 +625,7 @@ public class DefaultLoopPolicies implements LoopPolicies {
              * This is the idea behind the following heuristic. {@link factor} is 0 for control
              * split with success probabilities close to 1 or 0 and 1 for evenly distributed splits.
              *
-             * The initial value of {@link factor} is computed such that if all the successor
+             * The normalization of {@link factor} is computed such that if all the successor
              * probabilities are equals (i.e. 1 / successorCount) then its final value is 1 and the
              * its inverted and capped value is close to 0 meaning that the invariant can have any
              * frequency and it will be unswitched. On the other hand when one of the successor
@@ -593,8 +634,8 @@ public class DefaultLoopPolicies implements LoopPolicies {
              * must be executed often.
              *
              * Let's consider the following program with a probability of 0.1 for the null check.
-             * The initial value of factor is 2^(2*1) = 4 and its final value is 4 * 0.9 * 0.1 =
-             * 0.36. Then its inverted and capped value is 1 - 0.36 = 0.64 meaning that for this
+             * The factor is 2^(2*1) * 0.9 * 0.1 = 0.36. Then its inverted and capped value is
+             * 1 - 0.36 = 0.64 meaning that for this
              * invariant to be unswitched it must be used during more that 64% of the loop's
              * iterations.
              *
@@ -607,13 +648,16 @@ public class DefaultLoopPolicies implements LoopPolicies {
              *  }
              * </pre>
              */
-            double factor = Math.pow(split.get(0).getSuccessorCount(), split.get(0).getSuccessorCount() * split.size());
+            double factor;
             if (isTrusted) {
+                // Accumulate in log space to avoid overflowing the normalization n^(n * k).
+                double logFactor = 0.0;
                 for (ControlSplitNode s : split) {
                     for (double p : s.successorProbabilities()) {
-                        factor *= p;
+                        logFactor += Math.log(p * s.getSuccessorCount());
                     }
                 }
+                factor = Math.exp(logFactor);
                 assert ProfileData.isApproximatelyInRange(factor, 0.0, 1.0) : "factor should be between 0 and 1, but is : " + factor;
             } else {
                 debug.log("control split %s has an untrusted profile source", split);

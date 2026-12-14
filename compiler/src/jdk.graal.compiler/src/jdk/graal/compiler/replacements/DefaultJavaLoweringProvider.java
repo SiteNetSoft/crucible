@@ -765,7 +765,7 @@ public abstract class DefaultJavaLoweringProvider implements LoweringProvider, V
 
         AddressNode address = graph.unique(new OffsetAddressNode(n.object(), n.offset()));
         BarrierType barrierType = barrierSet.readWriteBarrier(n.object(), newValue);
-        LoweredAtomicReadAndWriteNode memoryRead = graph.add(new LoweredAtomicReadAndWriteNode(address, n.getKilledLocationIdentity(), newValue, barrierType));
+        LoweredAtomicReadAndWriteNode memoryRead = graph.add(new LoweredAtomicReadAndWriteNode(address, n.getLocationIdentity(), newValue, barrierType));
         memoryRead.setStateAfter(n.stateAfter());
 
         ValueNode readValue = implicitLoadConvert(graph, valueKind, memoryRead);
@@ -781,7 +781,7 @@ public abstract class DefaultJavaLoweringProvider implements LoweringProvider, V
         ValueNode delta = implicitStoreConvert(graph, valueKind, n.delta());
 
         AddressNode address = graph.unique(new OffsetAddressNode(n.object(), n.offset()));
-        LoweredAtomicReadAndAddNode memoryRead = graph.add(new LoweredAtomicReadAndAddNode(address, n.getKilledLocationIdentity(), delta));
+        LoweredAtomicReadAndAddNode memoryRead = graph.add(new LoweredAtomicReadAndAddNode(address, n.getLocationIdentity(), delta));
         memoryRead.setStateAfter(n.stateAfter());
 
         ValueNode readValue = implicitLoadConvert(graph, valueKind, memoryRead);
@@ -946,7 +946,7 @@ public abstract class DefaultJavaLoweringProvider implements LoweringProvider, V
          * INIT_MEMORY. This ensures that GC barrier assumptions aren't violated.
          */
         int[] emissionOrder = new int[virtualObjects.size()];
-        computeAllocationEmissionOrder(commit, emissionOrder);
+        computeAllocationEmissionOrder(commit, emissionOrder, valuePositions);
 
         List<AbstractNewObjectNode> recursiveLowerings = new ArrayList<>();
         ValueNode[] allocations = new ValueNode[virtualObjects.size()];
@@ -1079,7 +1079,7 @@ public abstract class DefaultJavaLoweringProvider implements LoweringProvider, V
         }
     }
 
-    private static void computeAllocationEmissionOrder(CommitAllocationNode commit, int[] order) {
+    private static void computeAllocationEmissionOrder(CommitAllocationNode commit, int[] order, int[] valuePositions) {
         int size = commit.getVirtualObjects().size();
         boolean[] complete = new boolean[size];
         int cur = 0;
@@ -1091,13 +1091,13 @@ public abstract class DefaultJavaLoweringProvider implements LoweringProvider, V
         boolean progress = true;
         while (progress) {
             progress = false;
-            int valuePos = 0;
             for (int objIndex = 0; objIndex < size; objIndex++) {
                 if (complete[objIndex]) {
                     continue;
                 }
                 VirtualObjectNode virtual = commit.getVirtualObjects().get(objIndex);
                 int entryCount = virtual.entryCount();
+                int valuePos = valuePositions[objIndex];
 
                 boolean allValuesAvailable = true;
                 for (int i = 0; i < entryCount; i++) {
@@ -1598,11 +1598,9 @@ public abstract class DefaultJavaLoweringProvider implements LoweringProvider, V
                  */
                 return true;
             } else if (n instanceof NewArrayNode) {
-                lowerNewArrayToVector((NewArrayNode) n, tool);
-                return true;
+                return lowerNewArrayToVector((NewArrayNode) n, tool);
             } else if (n instanceof DynamicNewArrayNode) {
-                lowerDynamicNewArrayToVector((DynamicNewArrayNode) n, tool);
-                return true;
+                return lowerDynamicNewArrayToVector((DynamicNewArrayNode) n, tool);
             }
         }
         if (n instanceof LoadVectorNode) {
@@ -1616,14 +1614,18 @@ public abstract class DefaultJavaLoweringProvider implements LoweringProvider, V
     }
 
     @SuppressWarnings("try")
-    protected void lowerNewArrayToVector(NewArrayNode newArray, LoweringTool tool) {
-        lowerNewArrayToVector(newArray, tool, getStorageKind(newArray.elementType()));
+    protected boolean lowerNewArrayToVector(NewArrayNode newArray, LoweringTool tool) {
+        return lowerNewArrayToVector(newArray, tool, getStorageKind(newArray.elementType()));
     }
 
     // Lower the array with vectorized initialization. The element kind must be determined by the
     // caller: SVM has special treatment for Word types.
     @SuppressWarnings("try")
-    protected void lowerNewArrayToVector(NewArrayNode newArray, LoweringTool tool, JavaKind elementKind) {
+    protected boolean lowerNewArrayToVector(NewArrayNode newArray, LoweringTool tool, JavaKind elementKind) {
+        VectorArchitecture vectorArch = getVectorArchitecture();
+        if (elementKind == JavaKind.Object && (vectorArch == null || !vectorArch.supportsObjectVectorization())) {
+            return false;
+        }
         try (DebugCloseable position = newArray.withNodeSourcePosition()) {
             StructuredGraph graph = newArray.graph();
             ResolvedJavaType elementType = newArray.elementType();
@@ -1638,11 +1640,16 @@ public abstract class DefaultJavaLoweringProvider implements LoweringProvider, V
                             newArray.stateBefore()));
             loweredNewArray.setEmitMemoryBarrier(newArray.emitMemoryBarrier());
             graph.replaceFixedWithFixed(newArray, loweredNewArray);
+            return true;
         }
     }
 
     @SuppressWarnings("try")
-    protected void lowerDynamicNewArrayToVector(DynamicNewArrayNode newArray, LoweringTool tool) {
+    protected boolean lowerDynamicNewArrayToVector(DynamicNewArrayNode newArray, LoweringTool tool) {
+        VectorArchitecture vectorArch = getVectorArchitecture();
+        if (newArray.getKnownElementKind() == JavaKind.Object && (vectorArch == null || !vectorArch.supportsObjectVectorization())) {
+            return false;
+        }
         try (DebugCloseable position = newArray.withNodeSourcePosition()) {
             StructuredGraph graph = newArray.graph();
             // use the expected "shape" for the length
@@ -1661,6 +1668,7 @@ public abstract class DefaultJavaLoweringProvider implements LoweringProvider, V
                                 newArray.stateBefore()));
             }
             graph.replaceFixedWithFixed(newArray, loweredNewArray);
+            return true;
         }
     }
 

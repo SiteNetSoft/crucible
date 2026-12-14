@@ -43,17 +43,20 @@ import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccessExtensionProvider;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
+import com.oracle.graal.pointsto.meta.HostedProviders;
 import com.oracle.graal.pointsto.meta.PointsToAnalysisMethod;
 import com.oracle.graal.pointsto.results.StrengthenGraphs;
 import com.oracle.objectfile.ObjectFile;
 import com.oracle.svm.core.MissingRegistrationSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.core.config.ObjectLayout;
-import com.oracle.svm.core.config.ObjectLayout.IdentityHashMode;
+import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.shared.config.ObjectLayout.IdentityHashMode;
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.graal.code.SubstrateMetaAccessExtensionProvider;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
 import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.monitor.MultiThreadedMonitorSupport;
 import com.oracle.svm.hosted.analysis.Inflation;
 import com.oracle.svm.hosted.analysis.flow.SVMMethodTypeFlowBuilder;
@@ -70,6 +73,7 @@ import com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedInstanceClass;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
+import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.hosted.substitute.AnnotationSubstitutionProcessor;
@@ -206,7 +210,7 @@ public class HostedConfiguration {
         int identityHashNumBits = Integer.SIZE;
         int identityHashShift = 0;
 
-        return new ObjectLayout(target, referenceSize, objectAlignment, hubSize, hubOffset, firstFieldOffset, arrayLengthOffset, arrayBaseOffset,
+        return new ObjectLayout(referenceSize, objectAlignment, hubSize, hubOffset, firstFieldOffset, arrayLengthOffset, arrayBaseOffset,
                         headerIdentityHashOffset, identityHashMode, identityHashNumBits, identityHashShift);
     }
 
@@ -220,7 +224,7 @@ public class HostedConfiguration {
         ObjectLayout layout = ObjectLayout.singleton();
         var vtableField = hMetaAccess.lookupJavaField(ReflectionUtil.lookupField(DynamicHub.class, "vtable"));
         JavaKind vTableSlotStorageKind = vtableField.getType().getComponentType().getStorageKind();
-        int vTableSlotSize = layout.sizeInBytes(vTableSlotStorageKind);
+        int vTableSlotSize = ObjectLayoutCompilerSupport.sizeInBytes(layout, vTableSlotStorageKind);
 
         var closedTypeWorldTypeCheckSlotsField = hMetaAccess.lookupJavaField(ReflectionUtil.lookupField(DynamicHub.class, "closedTypeWorldTypeCheckSlots"));
         int closedTypeWorldTypeCheckSlotsOffset;
@@ -228,8 +232,8 @@ public class HostedConfiguration {
 
         Set<HostedField> ignoredFields;
         if (SubstrateOptions.useClosedTypeWorldHubLayout()) {
-            closedTypeWorldTypeCheckSlotsOffset = layout.getArrayLengthOffset() + layout.sizeInBytes(JavaKind.Int);
-            closedTypeWorldTypeCheckSlotSize = layout.sizeInBytes(closedTypeWorldTypeCheckSlotsField.getType().getComponentType().getStorageKind());
+            closedTypeWorldTypeCheckSlotsOffset = layout.getArrayLengthOffset() + ObjectLayoutCompilerSupport.sizeInBytes(layout, JavaKind.Int);
+            closedTypeWorldTypeCheckSlotSize = ObjectLayoutCompilerSupport.sizeInBytes(layout, closedTypeWorldTypeCheckSlotsField.getType().getComponentType().getStorageKind());
 
             ignoredFields = Set.of(
                             closedTypeWorldTypeCheckSlotsField,
@@ -287,6 +291,20 @@ public class HostedConfiguration {
     public void afterCompileQueue(@SuppressWarnings("unused") DebugContext debug, @SuppressWarnings("unused") CompileQueue compileQueue) {
     }
 
+    /**
+     * Selects providers for post-analysis hosted graph preparation and compilation of a method variant.
+     * Implementations must be thread-safe, leave the supplied providers unchanged, and preserve
+     * backend compatibility.
+     *
+     * Selected providers must be compatible with previously prepared graphs and snippets, including
+     * template-cache sharing. This hook cannot undo earlier folding or specialization.
+     *
+     * @return the supplied providers, or a compatible bundle with selected services replaced
+     */
+    public HostedProviders selectCompilationProviders(@SuppressWarnings("unused") HostedMethod method, HostedProviders providers) {
+        return providers;
+    }
+
     public MethodTypeFlowBuilder createMethodTypeFlowBuilder(PointsToAnalysis bb, PointsToAnalysisMethod method, MethodFlowsGraph flowsGraph, MethodFlowsGraph.GraphKind graphKind) {
         return new SVMMethodTypeFlowBuilder(bb, method, flowsGraph, graphKind);
     }
@@ -333,8 +351,33 @@ public class HostedConfiguration {
             setMonitorField(hUniverse, type);
         }
 
-        /* Then decide what other types may need it. */
-        processedSynchronizedTypes(bb, hUniverse, immutableTypes);
+        boolean sharedLayer = ImageLayerBuildingSupport.buildingSharedLayer();
+        if (!sharedLayer) {
+            /*
+             * Single-image builds and final application layers consider all instantiated types
+             * for monitor slots. PGO can narrow this selection using recorded monitor-enter counts.
+             */
+            processedSynchronizedTypes(bb, hUniverse, immutableTypes);
+        }
+
+        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            /*
+             * In shared layers, reserve monitor slots for reachable, non-abstract classes because
+             * later layers may instantiate them or synchronize on their instances. Arrays omit slots to keep their
+             * headers small. Interfaces and primitives have no instances. Known immutable types
+             * must not gain mutable slots. @ValueBased classes omit slots to save space because
+             * synchronization on them is discouraged.
+             *
+             * In the final application layer, apply the same reservation only to imported
+             * classes so their layouts still match the shared layer.
+             */
+            for (HostedType hostedType : hUniverse.getTypes()) {
+                AnalysisType type = hostedType.getWrapped();
+                if (type.isReachable() && (sharedLayer || type.isInSharedLayer())) {
+                    maybeSetMonitorField(hUniverse, immutableTypes, type);
+                }
+            }
+        }
     }
 
     private static EconomicSet<AnalysisType> getForceMonitorSlotTypes(BigBang bb) {
@@ -360,6 +403,9 @@ public class HostedConfiguration {
     }
 
     /**
+     * Only concrete instance classes receive optional monitor fields. Abstract classes cannot be
+     * instantiated, and their synthetic monitor fields are not inherited by subclasses.
+     *
      * Monitor fields on arrays would enlarge the array header too much.
      *
      * Also, never burden @ValueBased classes with a monitor field, which in particular reduces
@@ -369,7 +415,7 @@ public class HostedConfiguration {
      * Types that must be immutable cannot have a monitor field.
      */
     protected static void maybeSetMonitorField(HostedUniverse hUniverse, EconomicSet<AnalysisType> immutableTypes, AnalysisType type) {
-        if (!type.isArray() && !immutableTypes.contains(type) && !GuestAnnotationAccess.isAnnotationPresent(type, ValueBased.class)) {
+        if (type.isInstanceClass() && !type.isAbstract() && !immutableTypes.contains(type) && !GuestAnnotationAccess.isAnnotationPresent(type, ValueBased.class)) {
             setMonitorField(hUniverse, type);
         }
     }

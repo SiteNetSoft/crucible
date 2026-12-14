@@ -32,13 +32,13 @@ import com.oracle.svm.core.UninterruptibleAnnotationUtils;
 import com.oracle.svm.core.crucible.CrucibleOptions;
 import com.oracle.svm.core.crucible.CrucibleProfileRuntime;
 import com.oracle.svm.core.crucible.ProfileKey;
-import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.graal.code.ExplicitCallingConvention;
 import com.oracle.svm.core.graal.code.StubCallingConvention;
 import com.oracle.svm.hosted.code.CompileQueue;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.hosted.pgo.ProfilingUtilities;
+import com.oracle.svm.jvmci.shared.meta.DeoptStub;
 import com.oracle.svm.util.GuestAnnotationAccess;
 
 import jdk.graal.compiler.graph.Node;
@@ -169,7 +169,7 @@ public final class CrucibleProbePolicy extends CompileQueue.Policy {
      * arguments, and the stub's copy loop ran off the stack. Nothing in them is counted.
      */
     static boolean hasOwnCallingConvention(ResolvedJavaMethod method) {
-        return GuestAnnotationAccess.isAnnotationPresent(method, Deoptimizer.DeoptStub.class) || GuestAnnotationAccess.isAnnotationPresent(method, StubCallingConvention.class) ||
+        return GuestAnnotationAccess.isAnnotationPresent(method, DeoptStub.class) || GuestAnnotationAccess.isAnnotationPresent(method, StubCallingConvention.class) ||
                         GuestAnnotationAccess.isAnnotationPresent(method, ExplicitCallingConvention.class);
     }
 }

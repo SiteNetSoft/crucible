@@ -66,10 +66,12 @@ import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.ElementFilter;
 
 import com.oracle.truffle.dsl.processor.ProcessorContext;
+import com.oracle.truffle.dsl.processor.bytecode.model.BytecodeDSLModel.BytecodeIndexMode;
 import com.oracle.truffle.dsl.processor.bytecode.model.BytecodeDSLModel.LoadIllegalLocalStrategy;
 import com.oracle.truffle.dsl.processor.bytecode.model.InstructionModel;
 import com.oracle.truffle.dsl.processor.bytecode.model.InstructionModel.ImmediateKind;
 import com.oracle.truffle.dsl.processor.bytecode.model.InstructionModel.InstructionImmediate;
+import com.oracle.truffle.dsl.processor.bytecode.model.OperationModel.OperationArgument;
 import com.oracle.truffle.dsl.processor.generator.GeneratorUtils;
 import com.oracle.truffle.dsl.processor.java.ElementUtils;
 import com.oracle.truffle.dsl.processor.java.model.CodeAnnotationMirror;
@@ -142,6 +144,10 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
 
         if (parent.model.enableTagInstrumentation) {
             add(createFindInstrumentableCallNode());
+        }
+
+        if (!parent.model.unwindExceptions.isEmpty()) {
+            add(createIsUnwindException());
         }
 
         add(createFindBytecodeIndex2());
@@ -789,8 +795,9 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
             b.startBlock();
 
             boolean rootNodeAvailable = false;
+            InstructionModel representativeInstruction = instructions.getFirst();
             for (InstructionImmediate immediate : group.immediates()) {
-                String localName = immediate.name();
+                String localName = representativeInstruction.resolveOperationArgument(immediate).map(OperationArgument::name).orElse(immediate.name());
                 CodeTree declareImmediate = CodeTreeBuilder.createBuilder() //
                                 .startDeclaration(immediate.kind().toDeclaredType(parent.context), localName) //
                                 .tree(BytecodeRootNodeElement.readImmediate("bc", "bci", immediate)) //
@@ -993,7 +1000,7 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
         }
 
         b.caseDefault().startCaseBlock();
-        b.startIf().string("handlerKind != HANDLER_CUSTOM").end().startBlock();
+        b.startIf().string("handlerKind != HANDLER_CATCH && handlerKind != HANDLER_FINALLY").end().startBlock();
         b.tree(createValidationError("unexpected handler kind"));
         b.end();
 
@@ -1014,7 +1021,7 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
         b.declaration(generic(declaredType(List.class), types.Source), "localSources", "this.sources");
         if (model().enableCompressedSources) {
             emitInitCompressedSourceIterationVariables(b, type(int.class), "index");
-            b.startWhile().string("index < info.length").end().startBlock();
+            b.startWhile().string("index < info.length - ").variable(parent.sourceInfoTable.footerLengthVariable).end().startBlock();
             b.declaration(type(int.class), "entryEnd", "index + (info[index++] & 0xFF)");
             emitDecodeVarintEntry(b, "info", "index");
             b.declaration(type(int.class), "startBci", "(int) decoded");
@@ -1030,7 +1037,7 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
                 for (int i = 0; i < parent.sourceInfoTable.attributeOffsets.size(); i++) {
                     emitDecodeVarintEntry(b, "info", "index");
                 }
-                b.startAssert().string("index == entryEnd || entryEnd == info.length").end();
+                b.startAssert().string("index == entryEnd || entryEnd == info.length - ").variable(parent.sourceInfoTable.footerLengthVariable).end();
             }
             b.statement("index = entryEnd");
             b.end(); // while sources
@@ -1257,7 +1264,8 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
         CodeExecutableElement ex = new CodeExecutableElement(Set.of(FINAL), returnType, "transition");
         ex.addParameter(new CodeVariableElement(this.asType(), "bc"));
         ex.addParameter(new CodeVariableElement(type(long.class), "state"));
-        if (parent.model.needsCachedTagsTransition() || parent.model.traceTransition != null) {
+        boolean translateManualBci = parent.model.bytecodeIndexMode == BytecodeIndexMode.MANUAL && parent.model.isBytecodeUpdatable();
+        if (parent.model.needsCachedTagsTransition() || parent.model.traceTransition != null || translateManualBci) {
             ex.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "frame"));
         }
         if (parent.model.hasYieldOperation()) {
@@ -1324,6 +1332,14 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
             }
             b.end(2);
             b.startAssign("newState").string(BytecodeRootNodeElement.encodeNewBci("newBci", "state")).end();
+            if (translateManualBci) {
+                b.lineComment("Translate the manually stored index independently of the execution index.");
+                b.startIf().string("frame.isLong(BCI_INDEX)").end().startBlock();
+                b.declaration(type(int.class), "storedBci", "(int) frame.getLong(BCI_INDEX)");
+                b.startIf().string("storedBci >= 0").end().startBlock();
+                parent.emitWriteBytecodeIndexToFrame(b, "frame", "translateBytecodeIndex(bc, storedBci)");
+                b.end(2);
+            }
             if (parent.model.overridesBytecodeDebugListenerMethod("onBytecodeStackTransition")) {
                 b.startStatement();
                 b.startCall("getRoot().onBytecodeStackTransition");
@@ -1337,7 +1353,7 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
 
         String transitionBciExpr;
         if (parent.model.isBytecodeUpdatable()) {
-            transitionBciExpr = "newBci";
+            transitionBciExpr = parent.castBytecodeIndexToInt("newBci");
         } else {
             transitionBciExpr = BytecodeRootNodeElement.decodeBci("state");
         }
@@ -1345,13 +1361,13 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
             b.newLine();
             // When transitioning from uncached to cached we need to update local tags.
             if (!parent.model.isBytecodeUpdatable()) {
-                b.declaration(parent.getBytecodeIndexType(), "currentBci", BytecodeRootNodeElement.decodeBci("state"));
+                b.declaration(type(int.class), "currentBci", BytecodeRootNodeElement.decodeBci("state"));
                 transitionBciExpr = "currentBci";
             }
             b.startIf().string(transitionBciExpr).string(" > 0 && this.getTier().ordinal() < bc.getTier().ordinal()").end().startBlock();
             b.lineComment("Populate cached tags for any locals already stored in the frame.");
 
-            b.startDeclaration(type(int.class), "localCount").startCall("bc.getLocalCount").string(parent.castBytecodeIndexToInt(transitionBciExpr)).end(2);
+            b.startDeclaration(type(int.class), "localCount").startCall("bc.getLocalCount").string(transitionBciExpr).end(2);
             b.startFor().string("int localOffset = 0; localOffset < localCount; localOffset++").end().startBlock();
             b.startIf().startCall("FRAMES.getTag").string("frame").string(BytecodeRootNodeElement.USER_LOCALS_START_INDEX + " + localOffset").end().string(" == ").staticReference(
                             parent.frameTagsElement.getIllegal()).end().startBlock();
@@ -1360,10 +1376,10 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
             b.end();
 
             b.startStatement().startCall("bc.setLocalValue");
-            b.string(parent.castBytecodeIndexToInt(transitionBciExpr));
+            b.string(transitionBciExpr);
             b.string("frame");
             b.string("localOffset");
-            b.startCall("bc.getLocalValue").string(parent.castBytecodeIndexToInt(transitionBciExpr)).string("frame").string("localOffset").end();
+            b.startCall("bc.getLocalValue").string(transitionBciExpr).string("frame").string("localOffset").end();
             b.end(2);
             b.end();
             b.end();
@@ -1378,7 +1394,7 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
         b.string("this");
         b.string(BytecodeRootNodeElement.decodeBci("state"));
         b.string("bc");
-        b.string(parent.castBytecodeIndexToInt(transitionBciExpr));
+        b.string(transitionBciExpr);
         b.string("wasCompiled");
         b.end(2); // createTransition + declaration
 
@@ -1883,7 +1899,7 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
 
             emitInitCompressedSourceIterationVariables(b, type(int.class), "index");
 
-            b.startWhile().string("index < info.length").end().startBlock();
+            b.startWhile().string("index < info.length - ").variable(parent.sourceInfoTable.footerLengthVariable).end().startBlock();
             b.declaration(type(int.class), "entryEnd", "index + (info[index++] & 0xFF)");
             emitDecodeVarintEntry(b, "info", "index");
             b.declaration(type(int.class), "startBci", "(int) decoded");
@@ -1930,7 +1946,7 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
             b.declaration(type(int.class), "sectionIndex", "0");
             b.startDeclaration(arrayOf(types.SourceSection), "sections").startNewArray(arrayOf(types.SourceSection), CodeTreeBuilder.singleString("8")).end().end();
 
-            b.startWhile().string("index < info.length").end().startBlock();
+            b.startWhile().string("index < info.length - ").variable(parent.sourceInfoTable.footerLengthVariable).end().startBlock();
             b.declaration(type(int.class), "entryEnd", "index + (info[index++] & 0xFF)");
             emitDecodeVarintEntry(b, "info", "index");
             b.declaration(type(int.class), "startBci", "(int) decoded");
@@ -1990,13 +2006,9 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
         b.end();
 
         if (model().enableCompressedSources) {
-            b.declaration(type(int.class), "lastEntry", "0");
-            emitInitCompressedSourceIterationVariables(b, type(int.class), "index");
-            b.startWhile().string("index < info.length").end().startBlock();
-            b.statement("lastEntry = index");
-            b.statement("index += info[index] & 0xFF");
-            b.end();
-            b.statement("index = lastEntry + 1");
+            b.startDeclaration(type(int.class), "entryEnd").string("info.length - ").variable(parent.sourceInfoTable.footerLengthVariable).end();
+            b.declaration(type(int.class), "lastEntry", "entryEnd - (info[entryEnd] & 0xFF)");
+            emitInitCompressedSourceIterationVariables(b, type(int.class), "index", "lastEntry + 1");
             emitDecodeVarintEntry(b, "info", "index");
             b.declaration(type(int.class), "startBci", "(int) decoded");
             emitDecodeVarintEntry(b, "info", "index");
@@ -2093,6 +2105,29 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
         b.string("SourceInformationTreeImpl.parse(this)");
         b.end();
         return ex;
+    }
+
+    private CodeExecutableElement createIsUnwindException() {
+        CodeExecutableElement method = new CodeExecutableElement(Set.of(STATIC), type(boolean.class), "isUnwindException",
+                        new CodeVariableElement(type(Throwable.class), "throwable"));
+        CodeTreeBuilder b = method.createBuilder();
+        b.startIf().string("throwable instanceof ").type(type(ThreadDeath.class)).end().startBlock();
+        b.returnFalse();
+        b.end();
+        b.startReturn();
+        for (int i = 0; i < parent.model.unwindExceptions.size(); i++) {
+            if (i != 0) {
+                b.string(" || ");
+            }
+            TypeMirror exceptionType = parent.model.unwindExceptions.get(i);
+            if (ElementUtils.typeEquals(exceptionType, type(Throwable.class))) {
+                b.string("throwable != null");
+            } else {
+                b.string("throwable instanceof ").type(exceptionType);
+            }
+        }
+        b.end();
+        return method;
     }
 
     private CodeExecutableElement createGetExceptionHandlers() {

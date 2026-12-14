@@ -1656,6 +1656,13 @@ public class FlatNodeGenFactory {
                     builder.startBlock();
                 }
 
+                int cachedCount = 0;
+                for (CacheExpression cache : specialization.getCaches()) {
+                    if (!cache.isAlwaysInitialized()) {
+                        cachedCount++;
+                    }
+                }
+
                 builder.startStatement().startCall("cached", "add");
                 builder.startStaticCall(context.getType(Arrays.class), "<Object>asList");
                 for (CacheExpression cache : specialization.getCaches()) {
@@ -1667,6 +1674,14 @@ public class FlatNodeGenFactory {
                         builder.staticReference(createLibraryConstant(constants, cache.getParameter().getType()));
                         builder.startCall(".getUncached").end();
                     } else {
+                        if (cachedCount == 1 && isAssignable(cache.getParameter().getType(), context.getType(Object[].class))) {
+                            /*
+                             * A single reference array cache must be passed as an Object, otherwise
+                             * Arrays.asList is resolved as a non-varargs call and spreads the array
+                             * contents.
+                             */
+                            builder.cast(context.getType(Object.class));
+                        }
                         builder.tree(createCacheAccess(innerFrameState, specialization, cache, null));
                     }
                     builder.end();
@@ -3006,11 +3021,14 @@ public class FlatNodeGenFactory {
         if (requiresCacheCheck) {
             executable.addParameter(new CodeVariableElement(getType(int.class), OLD_CACHE_COUNT));
         }
+        for (VariableElement arg : plugs.additionalArguments()) {
+            executable.addParameter(arg);
+        }
 
         CodeTreeBuilder builder = executable.createBuilder();
 
+        builder.tree(multiState.createLoad(frameState, specializationActive, specializationExcluded));
         if (reportPolymorphismAction.polymorphism) {
-            builder.tree(multiState.createLoad(frameState, specializationActive, specializationExcluded));
             for (BitSet s : relevantSets) {
                 builder.declaration(s.getType(), getSetNewName(s), s.createMaskedReference(frameState, specializationActive, specializationExcluded));
             }
@@ -3052,11 +3070,7 @@ public class FlatNodeGenFactory {
         }
         builder.end(); // if
         builder.startBlock().startStatement();
-        if (inlined) {
-            builder.tree(frameState.getValue(INLINED_NODE_INDEX).createReference());
-        } else {
-            builder.string("this");
-        }
+        builder.tree(plugs.createPolymorphismReportingNode(this, frameState));
         builder.string(".");
         builder.startCall(REPORT_POLYMORPHIC_SPECIALIZE).end();
 
@@ -3133,6 +3147,7 @@ public class FlatNodeGenFactory {
         if (requiresCacheCheck(reportPolymorphismAction)) {
             builder.string(OLD_CACHE_COUNT);
         }
+        builder.variables(plugs.additionalArguments());
         builder.end().end().end(); // call, statement, block
     }
 
@@ -3928,6 +3943,14 @@ public class FlatNodeGenFactory {
             }
             values.add(createParameterReference(frameLocal, method.getMethod(), 0));
         }
+        if (method.getBytecodeNodeParameter() != null) {
+            LocalVariable bytecodeNode = frameState.get(ExecutableTypeData.BYTECODE_NODE_PARAMETER_NAME);
+            values.add(createParameterReference(bytecodeNode, method.getMethod(), method.getBytecodeNodeParameterIndex()));
+        }
+        if (method.getBytecodeIndexParameter() != null) {
+            LocalVariable bytecodeIndex = frameState.get(ExecutableTypeData.BYTECODE_INDEX_PARAMETER_NAME);
+            values.add(createParameterReference(bytecodeIndex, method.getMethod(), method.getBytecodeIndexParameterIndex()));
+        }
 
         int evaluatedIndex = 0;
         for (int executionIndex = 0; executionIndex < node.getExecutionCount(); executionIndex++) {
@@ -4053,7 +4076,15 @@ public class FlatNodeGenFactory {
             for (VariableElement var : executable.getParameters()) {
                 ((CodeVariableElement) var).getAnnotationMirrors().clear();
             }
-            executable.renameArguments(FRAME_VALUE);
+            if (executedType.getFrameParameter() != null) {
+                ((CodeVariableElement) executable.getParameters().get(0)).setName(FRAME_VALUE);
+            }
+            if (executedType.getBytecodeNodeParameter() != null) {
+                ((CodeVariableElement) executable.getParameters().get(executedType.getBytecodeNodeParameterIndex())).setName(ExecutableTypeData.BYTECODE_NODE_PARAMETER_NAME);
+            }
+            if (executedType.getBytecodeIndexParameter() != null) {
+                ((CodeVariableElement) executable.getParameters().get(executedType.getBytecodeIndexParameterIndex())).setName(ExecutableTypeData.BYTECODE_INDEX_PARAMETER_NAME);
+            }
             if (executable.isVarArgs()) {
                 ((CodeVariableElement) executable.getParameters().get(executable.getParameters().size() - 1)).setName(VARARGS_NAME);
             }
@@ -6088,6 +6119,14 @@ public class FlatNodeGenFactory {
                 bindings.add(parameterLocal.createReference());
             }
         }
+        if (targetType.getBytecodeNodeParameter() != null) {
+            LocalVariable parameterLocal = frameState.get(ExecutableTypeData.BYTECODE_NODE_PARAMETER_NAME);
+            bindings.add(parameterLocal.createReference());
+        }
+        if (targetType.getBytecodeIndexParameter() != null) {
+            LocalVariable parameterLocal = frameState.get(ExecutableTypeData.BYTECODE_INDEX_PARAMETER_NAME);
+            bindings.add(parameterLocal.createReference());
+        }
 
         for (int i = 0; i < sourceTypes.size(); i++) {
             LocalVariable parameterLocal = frameState.getValue(i);
@@ -7633,7 +7672,7 @@ public class FlatNodeGenFactory {
             ArrayType objectArray = new ArrayCodeTypeMirror(context.getType(Object.class));
             builder.startIf().startCall("isTracingEnabled").end(2);
             builder.startBlock().startStatement().startCall("traceOnEnter").startNewArray(objectArray, null);
-            frameState.addReferencesTo(builder);
+            frameState.addEvaluatedReferencesTo(builder);
             builder.end(4);  // new array, call traceOnEnter, statement, block
         }
     }
@@ -7821,6 +7860,14 @@ public class FlatNodeGenFactory {
             } else {
                 set(FRAME_VALUE, new LocalVariable(frame, FRAME_VALUE, null));
             }
+            TypeMirror bytecodeNode = executedType.getBytecodeNodeParameter();
+            if (bytecodeNode != null) {
+                set(ExecutableTypeData.BYTECODE_NODE_PARAMETER_NAME, new LocalVariable(bytecodeNode, ExecutableTypeData.BYTECODE_NODE_PARAMETER_NAME, null));
+            }
+            TypeMirror bytecodeIndex = executedType.getBytecodeIndexParameter();
+            if (bytecodeIndex != null) {
+                set(ExecutableTypeData.BYTECODE_INDEX_PARAMETER_NAME, new LocalVariable(bytecodeIndex, ExecutableTypeData.BYTECODE_INDEX_PARAMETER_NAME, null));
+            }
             for (NodeFieldData field : factory.node.getFields()) {
                 String fieldName = fieldValueName(field);
                 CodeTree lookupValue;
@@ -7955,23 +8002,37 @@ public class FlatNodeGenFactory {
                     builder.tree(local.createReference());
                 }
             }
-
-            List<NodeExecutionData> executions = factory.node.getChildExecutions();
-            for (NodeExecutionData execution : executions) {
-                LocalVariable var = getValue(execution);
-                if (var != null) {
-                    builder.startGroup().tree(var.createReference()).end();
+            for (String name : new String[]{ExecutableTypeData.BYTECODE_NODE_PARAMETER_NAME, ExecutableTypeData.BYTECODE_INDEX_PARAMETER_NAME}) {
+                LocalVariable local = values.get(name);
+                if (local != null) {
+                    builder.tree(local.createReference());
                 }
             }
+            addEvaluatedReferencesTo(builder);
 
             for (VariableElement arg : factory.plugs.additionalArguments()) {
                 builder.variable(arg);
             }
         }
 
+        private void addEvaluatedReferencesTo(CodeTreeBuilder builder) {
+            for (NodeExecutionData execution : factory.node.getChildExecutions()) {
+                LocalVariable var = getValue(execution);
+                if (var != null) {
+                    builder.startGroup().tree(var.createReference()).end();
+                }
+            }
+        }
+
         public void addParametersTo(CodeExecutableElement targetMethod, int varArgsThreshold, String... optionalNames) {
             for (String var : optionalNames) {
                 LocalVariable local = values.get(var);
+                if (local != null) {
+                    targetMethod.addParameter(local.createParameter());
+                }
+            }
+            for (String name : new String[]{ExecutableTypeData.BYTECODE_NODE_PARAMETER_NAME, ExecutableTypeData.BYTECODE_INDEX_PARAMETER_NAME}) {
+                LocalVariable local = values.get(name);
                 if (local != null) {
                     targetMethod.addParameter(local.createParameter());
                 }

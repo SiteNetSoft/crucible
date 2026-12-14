@@ -27,10 +27,13 @@ package com.oracle.svm.interpreter;
 import static com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import static com.oracle.graal.pointsto.ObjectScanner.ScanReason;
 import static com.oracle.svm.interpreter.InterpreterFeature.assertionsEnabled;
+import static com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod.VTBL_NO_DISPATCH;
+import static com.oracle.svm.util.GuestAnnotationAccess.newAnnotationValue;
 
 import java.util.List;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Isolate;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.Feature;
@@ -43,26 +46,28 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.code.SubstrateBackendWithAssembler;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
-import com.oracle.svm.core.hub.crema.CremaJNIFieldIds;
-import com.oracle.svm.core.hub.crema.CremaJNIMethodIds;
+import com.oracle.svm.core.interpreter.InterpreterJNIFieldIds;
+import com.oracle.svm.core.interpreter.InterpreterJNIMethodIds;
 import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport;
 import com.oracle.svm.core.jni.CallVariant;
-import com.oracle.svm.core.meta.MethodPointer;
+import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.classloading.RuntimeClassLoadingFeature;
+import com.oracle.svm.hosted.code.CEntryPointCallStubSupport;
 import com.oracle.svm.hosted.code.CEntryPointData;
-import com.oracle.svm.hosted.jni.JNIJavaCallInterpreterWrapperMethod;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedInstanceClass;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.meta.HostedUniverse;
+import com.oracle.svm.interpreter.hosted.CremaJNIUpcallWrapperMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaField;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaType;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedObjectType;
+import com.oracle.svm.jvmci.shared.meta.DeoptStub;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
@@ -82,12 +87,13 @@ public class CremaFeature implements InternalFeature {
 
     private AnalysisMethod enterVTableInterpreterStub;
     private AnalysisMethod enterDirectInterpreterStub;
-    private AnalysisMethod enterCremaJNIMethodVarargsVirtualWrapper;
-    private AnalysisMethod enterCremaJNIMethodArrayVirtualWrapper;
-    private AnalysisMethod enterCremaJNIMethodVaListVirtualWrapper;
-    private AnalysisMethod enterCremaJNIMethodVarargsNonVirtualWrapper;
-    private AnalysisMethod enterCremaJNIMethodArrayNonVirtualWrapper;
-    private AnalysisMethod enterCremaJNIMethodVaListNonVirtualWrapper;
+    private AnalysisMethod enterInterpreterForFFMUpcall;
+    private AnalysisMethod enterCremaJNIUpcallVarargsVirtualWrapper;
+    private AnalysisMethod enterCremaJNIUpcallArrayVirtualWrapper;
+    private AnalysisMethod enterCremaJNIUpcallVaListVirtualWrapper;
+    private AnalysisMethod enterCremaJNIUpcallVarargsNonVirtualWrapper;
+    private AnalysisMethod enterCremaJNIUpcallArrayNonVirtualWrapper;
+    private AnalysisMethod enterCremaJNIUpcallVaListNonVirtualWrapper;
 
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
@@ -121,23 +127,34 @@ public class CremaFeature implements InternalFeature {
                             "enterDirectInterpreterStub", InterpreterResolvedJavaMethod.class, Pointer.class);
             accessImpl.registerAsRoot(enterDirectInterpreterStub, true, "stub for interpreter");
 
-            access.registerAsInHeap(CremaJNIFieldIds.CremaJNIStaticFieldId.class);
-            access.registerAsInHeap(CremaJNIMethodIds.CremaJNIMethodId.class);
+            AnalysisMethod enterInterpreterForFFMUpcallTarget = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, declaringClass,
+                            "enterInterpreterForFFMUpcall", Pointer.class, Isolate.class, Pointer.class);
+            CEntryPointData entryPointData = CEntryPointData.create(enterInterpreterForFFMUpcallTarget);
+            enterInterpreterForFFMUpcall = CEntryPointCallStubSupport.singleton().registerStubForMethod(enterInterpreterForFFMUpcallTarget, () -> entryPointData, List.of(
+                            newAnnotationValue(DeoptStub.class, "stubType", DeoptStub.StubType.InterpreterFFMUpcallStub)));
+
+            access.registerAsInHeap(InterpreterJNIFieldIds.InterpreterJNIStaticFieldId.class);
+            access.registerAsInHeap(InterpreterJNIMethodIds.InterpreterJNIMethodId.class);
 
             CEntryPointData unpublished = CEntryPointData.createCustomUnpublished();
-            enterCremaJNIMethodVarargsVirtualWrapper = registerCremaJNIMethodWrapper(accessImpl, CallVariant.VARARGS, false, unpublished);
-            enterCremaJNIMethodArrayVirtualWrapper = registerCremaJNIMethodWrapper(accessImpl, CallVariant.ARRAY, false, unpublished);
-            enterCremaJNIMethodVaListVirtualWrapper = registerCremaJNIMethodWrapper(accessImpl, CallVariant.VA_LIST, false, unpublished);
-            enterCremaJNIMethodVarargsNonVirtualWrapper = registerCremaJNIMethodWrapper(accessImpl, CallVariant.VARARGS, true, unpublished);
-            enterCremaJNIMethodArrayNonVirtualWrapper = registerCremaJNIMethodWrapper(accessImpl, CallVariant.ARRAY, true, unpublished);
-            enterCremaJNIMethodVaListNonVirtualWrapper = registerCremaJNIMethodWrapper(accessImpl, CallVariant.VA_LIST, true, unpublished);
+            enterCremaJNIUpcallVarargsVirtualWrapper = registerCremaJNIUpcallWrapperMethod(accessImpl, CallVariant.VARARGS, false, unpublished);
+            enterCremaJNIUpcallArrayVirtualWrapper = registerCremaJNIUpcallWrapperMethod(accessImpl, CallVariant.ARRAY, false, unpublished);
+            enterCremaJNIUpcallVaListVirtualWrapper = registerCremaJNIUpcallWrapperMethod(accessImpl, CallVariant.VA_LIST, false, unpublished);
+            enterCremaJNIUpcallVarargsNonVirtualWrapper = registerCremaJNIUpcallWrapperMethod(accessImpl, CallVariant.VARARGS, true, unpublished);
+            enterCremaJNIUpcallArrayNonVirtualWrapper = registerCremaJNIUpcallWrapperMethod(accessImpl, CallVariant.ARRAY, true, unpublished);
+            enterCremaJNIUpcallVaListNonVirtualWrapper = registerCremaJNIUpcallWrapperMethod(accessImpl, CallVariant.VA_LIST, true, unpublished);
+
+            AnalysisType invokers = accessImpl.findTypeByName("java.lang.invoke.Invokers$Holder");
+            for (AnalysisMethod invokersMethod : invokers.getDeclaredMethods(false)) {
+                accessImpl.registerAsRoot(invokersMethod, false, "Used by method handles with crema");
+            }
         } catch (NoSuchMethodError e) {
             throw VMError.shouldNotReachHere(e);
         }
     }
 
-    private static AnalysisMethod registerCremaJNIMethodWrapper(FeatureImpl.BeforeAnalysisAccessImpl access, CallVariant callVariant, boolean nonVirtual, CEntryPointData entryPointData) {
-        JNIJavaCallInterpreterWrapperMethod wrapper = new JNIJavaCallInterpreterWrapperMethod(callVariant, nonVirtual, access.getUniverse().getOriginalMetaAccess(), access.getBigBang()
+    private static AnalysisMethod registerCremaJNIUpcallWrapperMethod(FeatureImpl.BeforeAnalysisAccessImpl access, CallVariant callVariant, boolean nonVirtual, CEntryPointData entryPointData) {
+        CremaJNIUpcallWrapperMethod wrapper = new CremaJNIUpcallWrapperMethod(callVariant, nonVirtual, access.getUniverse().getOriginalMetaAccess(), access.getBigBang()
                         .getWordTypes());
         AnalysisMethod analysisWrapper = access.getUniverse().lookup(wrapper);
         access.getBigBang().addRootMethod(analysisWrapper, true, "Registered in " + CremaFeature.class);
@@ -168,11 +185,19 @@ public class CremaFeature implements InternalFeature {
         ResolvedJavaField vtableHolderField = JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(InterpreterResolvedObjectType.class), VTABLE_HOLDER_FIELD);
 
         for (HostedMethod method : hUniverse.getMethods()) {
+            InterpreterResolvedJavaMethod iMethod = iUniverse.getMethod(method);
+            if (iMethod == null) {
+                continue;
+            }
             if (method.hasVTableIndex()) {
-                InterpreterResolvedJavaMethod iMethod = iUniverse.getMethod(method);
-                if (iMethod != null) {
-                    iMethod.setVTableIndex(method.getVTableIndex());
-                }
+                iMethod.setVTableIndex(method.getVTableIndex());
+            } else if (!(method.isStatic() || method.isConstructor()) && (method.isPrivate() || method.isFinal() || method.getDeclaringClass().isFinalFlagSet())) {
+                /*
+                 * This helps when such methods are called with call kind VTABLE_LOOKUP. Most crema
+                 * paths ensure those methods will end up being called with call kind DIRECT, but
+                 * setting this up anyway makes the crema call path more robust.
+                 */
+                iMethod.setVTableIndex(VTBL_NO_DISPATCH);
             }
         }
 
@@ -184,19 +209,22 @@ public class CremaFeature implements InternalFeature {
         InterpreterFeature.prepareSignatures();
 
         accessImpl.registerAsImmutable(CremaSupport.singleton());
-        CremaSupport.singleton().setEnterDirectInterpreterStubEntryPoint(new MethodPointer(hUniverse.lookup(enterDirectInterpreterStub)));
-        CremaSupport.singleton().setCremaJNIMethodCallWrapperEntryPoints(new MethodPointer(hUniverse.lookup(enterCremaJNIMethodVarargsVirtualWrapper)),
-                        new MethodPointer(hUniverse.lookup(enterCremaJNIMethodArrayVirtualWrapper)),
-                        new MethodPointer(hUniverse.lookup(enterCremaJNIMethodVaListVirtualWrapper)),
-                        new MethodPointer(hUniverse.lookup(enterCremaJNIMethodVarargsNonVirtualWrapper)),
-                        new MethodPointer(hUniverse.lookup(enterCremaJNIMethodArrayNonVirtualWrapper)),
-                        new MethodPointer(hUniverse.lookup(enterCremaJNIMethodVaListNonVirtualWrapper)));
+        accessImpl.registerAsImmutable(InterpreterForeignFunctionsSupport.singleton());
+        CremaSupport.singleton().setEnterDirectInterpreterStubEntryPoint(MethodRefSupport.createMethodPointer(hUniverse.lookup(enterDirectInterpreterStub)));
+        InterpreterForeignFunctionsSupport.singleton().setUpcallStubPointer(MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterForFFMUpcall)));
+        CremaSupport.singleton().setCremaJNIUpcallWrapperEntryPoints(MethodRefSupport.createMethodPointer(hUniverse.lookup(enterCremaJNIUpcallVarargsVirtualWrapper)),
+                        MethodRefSupport.createMethodPointer(hUniverse.lookup(enterCremaJNIUpcallArrayVirtualWrapper)),
+                        MethodRefSupport.createMethodPointer(hUniverse.lookup(enterCremaJNIUpcallVaListVirtualWrapper)),
+                        MethodRefSupport.createMethodPointer(hUniverse.lookup(enterCremaJNIUpcallVarargsNonVirtualWrapper)),
+                        MethodRefSupport.createMethodPointer(hUniverse.lookup(enterCremaJNIUpcallArrayNonVirtualWrapper)),
+                        MethodRefSupport.createMethodPointer(hUniverse.lookup(enterCremaJNIUpcallVaListNonVirtualWrapper)));
     }
 
     @Override
     public void afterCompilation(AfterCompilationAccess access) {
         FeatureImpl.AfterCompilationAccessImpl accessImpl = (FeatureImpl.AfterCompilationAccessImpl) access;
         BuildTimeInterpreterUniverse iUniverse = BuildTimeInterpreterUniverse.singleton();
+
         for (HostedType type : accessImpl.getUniverse().getTypes()) {
             if (type.isPrimitive() || type.isArray()) {
                 continue;
@@ -210,12 +238,12 @@ public class CremaFeature implements InternalFeature {
             // Setup fields info
             InterpreterResolvedObjectType objectType = (InterpreterResolvedObjectType) iType;
             initializeInterpreterFields(iUniverse, (HostedField[]) type.getStaticFields());
-            if (type.isInterface()) {
-                continue;
+            if (!type.isInterface()) {
+                HostedInstanceClass instanceClass = (HostedInstanceClass) type;
+                objectType.setAfterFieldsOffset(instanceClass.getAfterFieldsOffset());
+                initializeInterpreterFields(iUniverse, instanceClass.getInstanceFields(false));
             }
-            HostedInstanceClass instanceClass = (HostedInstanceClass) type;
-            objectType.setAfterFieldsOffset(instanceClass.getAfterFieldsOffset());
-            initializeInterpreterFields(iUniverse, instanceClass.getInstanceFields(false));
+            objectType.sortDeclaredFields();
         }
     }
 
@@ -224,6 +252,10 @@ public class CremaFeature implements InternalFeature {
             InterpreterResolvedJavaField iField = iUniverse.getField(hostedField.getWrapped());
             if (iField == null) {
                 assert !hostedField.isAccessed() : "No interpreter field for " + hostedField;
+                continue;
+            }
+            if (iField.isArtificiallyReachable()) {
+                VMError.guarantee(iField.isUnmaterializedConstant());
                 continue;
             }
             iUniverse.initializeJavaFieldFromHosted(hostedField, iField);

@@ -67,7 +67,7 @@ import com.oracle.svm.guest.staging.SubstrateGuestOptions;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.annotate.TargetElement;
-import com.oracle.svm.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.ReferenceHandler;
 import com.oracle.svm.core.heap.ReferenceHandlerThread;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
@@ -79,7 +79,7 @@ import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.core.monitor.MonitorSupport;
 import com.oracle.svm.core.os.VirtualMemoryProvider;
 import com.oracle.svm.core.stack.StackFrameVisitor;
-import com.oracle.svm.core.stack.StackOverflowCheck;
+import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
 import com.oracle.svm.shared.util.TimeUtils;
 import com.oracle.svm.guest.staging.c.CGlobalData;
@@ -1367,13 +1367,13 @@ public abstract class PlatformThreads {
             if (JavaThreads.isInterrupted(threadObj)) {
                 log.string(", interrupted");
             }
-        }
 
-        log.indent(true);
-        for (StackTraceElement e : threadObj.getStackTrace()) {
-            log.string(e.toString()).newline();
+            log.indent(true);
+            for (StackTraceElement e : threadObj.getStackTrace()) {
+                log.string(e.toString()).newline();
+            }
+            log.redent(false);
         }
-        log.redent(false);
     }
 
     protected static class ThreadStartRoutinePrologue implements CEntryPointOptions.Prologue {

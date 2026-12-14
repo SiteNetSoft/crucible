@@ -37,6 +37,7 @@ import static jdk.vm.ci.aarch64.AArch64.lr;
 import static jdk.vm.ci.aarch64.AArch64.r0;
 import static jdk.vm.ci.aarch64.AArch64.r1;
 import static jdk.vm.ci.aarch64.AArch64.r11;
+import static jdk.vm.ci.aarch64.AArch64.r12;
 import static jdk.vm.ci.aarch64.AArch64.r19;
 import static jdk.vm.ci.aarch64.AArch64.r2;
 import static jdk.vm.ci.aarch64.AArch64.r3;
@@ -44,6 +45,9 @@ import static jdk.vm.ci.aarch64.AArch64.r4;
 import static jdk.vm.ci.aarch64.AArch64.r8;
 import static jdk.vm.ci.aarch64.AArch64.sp;
 import static jdk.vm.ci.aarch64.AArch64.v0;
+import static jdk.vm.ci.aarch64.AArch64.v1;
+import static jdk.vm.ci.aarch64.AArch64.v2;
+import static jdk.vm.ci.aarch64.AArch64.v3;
 
 import java.util.List;
 
@@ -59,18 +63,22 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.c.struct.OffsetOf;
-import com.oracle.svm.core.config.ObjectLayout;
+import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.deopt.DeoptimizationSlotPacking;
 import com.oracle.svm.core.graal.code.InterpreterAccessStubData;
 import com.oracle.svm.core.graal.code.PreparedSignature;
-import com.oracle.svm.core.graal.meta.DynamicHubOffsets;
+import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
 import com.oracle.svm.core.graal.meta.InterpreterExecutionOffsets;
-import com.oracle.svm.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.interpreter.InterpreterEnterStub;
+import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport.ForeignUpcallPlan;
 import com.oracle.svm.core.interpreter.InterpreterJNIUpcallStub;
 import com.oracle.svm.core.jni.CallVariant;
-import com.oracle.svm.core.meta.SharedMethod;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBytes;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -111,11 +119,6 @@ public class AArch64InterpreterStubs {
             assert !useRistretto || ImageSingletons.contains(InterpreterExecutionOffsets.class) : "Missing InterpreterExecutionOffsets singleton while Ristretto is enabled.";
             emitDirectFastPath = useRistretto && stubType.value() == InterpreterEnterStub.Kind.DIRECT;
             emitVTableFastPath = useRistretto && stubType.value() == InterpreterEnterStub.Kind.VTABLE;
-        }
-
-        private static AArch64Address createImmediate(int offset) {
-            int deoptSlotSize = 8 + 8 /* padding */;
-            return createImmediateAddress(64, IMMEDIATE_UNSIGNED_SCALED, sp, deoptSlotSize + offset);
         }
 
         private static void materializeFieldAddress(AArch64MacroAssembler masm, Register base, int offset, boolean compressedBase, int compressionShift, Register addressScratch) {
@@ -263,7 +266,7 @@ public class AArch64InterpreterStubs {
             goSlowPathIfIndexOutOfBounds(masm, scratch1, vtableIndex, scratch2, ol.getArrayLengthOffset(), slowPath);
 
             Register method = scratch2;
-            masm.add(64, scratch1, scratch1, ol.getArrayBaseOffset(JavaKind.Object));
+            masm.add(64, scratch1, scratch1, ObjectLayoutCompilerSupport.getArrayBaseOffset(ol, JavaKind.Object));
             /*
              * Extract the method from the vtable. Address = vtable base + zero-extended 32-bit
              * index * referenceSize + array header.
@@ -279,7 +282,8 @@ public class AArch64InterpreterStubs {
         @Override
         public void enter(CompilationResultBuilder crb) {
             AArch64MacroAssembler masm = (AArch64MacroAssembler) crb.asm;
-            SubstrateAArch64RegisterConfig registerConfig = ((SubstrateAArch64RegisterConfig) crb.frameMap.getRegisterConfig());
+            SubstrateAArch64Backend.SubstrateAArch64FrameMap frameMap = (SubstrateAArch64Backend.SubstrateAArch64FrameMap) crb.frameMap;
+            SubstrateAArch64RegisterConfig registerConfig = ((SubstrateAArch64RegisterConfig) frameMap.getRegisterConfig());
             List<Register> gps = registerConfig.getJavaGeneralParameterRegs();
             List<Register> fps = registerConfig.getFloatingPointParameterRegs();
 
@@ -308,18 +312,18 @@ public class AArch64InterpreterStubs {
             super.enter(crb);
 
             /* sp points to InterpreterData struct */
-            masm.str(64, spCopy, createImmediate(offsetAbiSpReg()));
+            masm.str(64, spCopy, interpreterDataAddress(frameMap, offsetAbiSpReg()));
 
             for (int i = 0; i < gps.size(); i++) {
-                masm.str(64, gps.get(i), createImmediate(offsetAbiGpArg(i)));
+                masm.str(64, gps.get(i), interpreterDataAddress(frameMap, offsetAbiGpArg(i)));
             }
 
             for (int i = 0; i < fps.size(); i++) {
-                masm.fstr(64, fps.get(i), createImmediate(offsetAbiFpArg(i)));
+                masm.fstr(64, fps.get(i), interpreterDataAddress(frameMap, offsetAbiFpArg(i)));
             }
 
-            /* sp+deoptSlotSize points to InterpreterData struct */
-            masm.add(64, r1, sp, 16 /* deoptSlotSize */);
+            /* Pass the address of the dedicated frame slot holding the InterpreterData struct. */
+            masm.add(64, r1, sp, frameMap.offsetForStackSlot(frameMap.getInterpreterData()));
 
             /* Pass the interpreter method index as first arg */
             masm.mov(64, r0, trampArg);
@@ -349,16 +353,12 @@ public class AArch64InterpreterStubs {
             nonVirtual = annotation.nonVirtual();
         }
 
-        private static AArch64Address jniUpcallDataAddress(SubstrateAArch64Backend.SubstrateAArch64FrameMap frameMap, int offset) {
-            return createImmediateAddress(64, IMMEDIATE_UNSIGNED_SCALED, sp, frameMap.offsetForStackSlot(frameMap.getInterpreterJNIUpcallData()) + offset);
-        }
-
         @Override
         public void enter(CompilationResultBuilder crb) {
             AArch64MacroAssembler masm = (AArch64MacroAssembler) crb.asm;
             SubstrateAArch64Backend.SubstrateAArch64FrameMap frameMap = (SubstrateAArch64Backend.SubstrateAArch64FrameMap) crb.frameMap;
             SubstrateAArch64RegisterConfig registerConfig = (SubstrateAArch64RegisterConfig) frameMap.getRegisterConfig();
-            StackSlot jniUpcallData = frameMap.getInterpreterJNIUpcallData();
+            StackSlot jniUpcallData = frameMap.getInterpreterData();
             boolean needsEnterData = callVariant == CallVariant.VARARGS && !Platform.includedIn(Platform.DARWIN.class);
             assert needsEnterData == (jniUpcallData != null);
 
@@ -372,12 +372,12 @@ public class AArch64InterpreterStubs {
 
             if (needsEnterData) {
                 /* Capture the original JNI arguments before adapting registers for the wrapper. */
-                masm.str(64, originalSp, jniUpcallDataAddress(frameMap, offsetAbiSpReg()));
+                masm.str(64, originalSp, interpreterDataAddress(frameMap, offsetAbiSpReg()));
                 for (int i = 0; i < gps.size(); i++) {
-                    masm.str(64, gps.get(i), jniUpcallDataAddress(frameMap, offsetAbiGpArg(i)));
+                    masm.str(64, gps.get(i), interpreterDataAddress(frameMap, offsetAbiGpArg(i)));
                 }
                 for (int i = 0; i < fps.size(); i++) {
-                    masm.fstr(64, fps.get(i), jniUpcallDataAddress(frameMap, offsetAbiFpArg(i)));
+                    masm.fstr(64, fps.get(i), interpreterDataAddress(frameMap, offsetAbiFpArg(i)));
                 }
             }
 
@@ -407,6 +407,66 @@ public class AArch64InterpreterStubs {
         }
     }
 
+    /** Captures the complete native argument state for the universal Crema FFM upcall stub. */
+    public static class InterpreterFFMUpcallStubContext extends SubstrateAArch64Backend.SubstrateAArch64FrameContext {
+        public InterpreterFFMUpcallStubContext(SharedMethod method) {
+            super(method);
+        }
+
+        @Override
+        public void enter(CompilationResultBuilder crb) {
+            AArch64MacroAssembler masm = (AArch64MacroAssembler) crb.asm;
+            SubstrateAArch64Backend.SubstrateAArch64FrameMap frameMap = (SubstrateAArch64Backend.SubstrateAArch64FrameMap) crb.frameMap;
+            SubstrateAArch64RegisterConfig registerConfig = (SubstrateAArch64RegisterConfig) frameMap.getRegisterConfig();
+            List<Register> gps = registerConfig.getJavaGeneralParameterRegs();
+            List<Register> fps = registerConfig.getFloatingPointParameterRegs();
+
+            /* r11 and r12 contain the trampoline metadata and isolate. */
+            super.enter(crb);
+            try (AArch64MacroAssembler.ScratchRegister sc = masm.getScratchRegister()) {
+                Register originalSp = sc.getRegister();
+                masm.add(64, originalSp, sp, frameMap.totalFrameSize());
+                masm.str(64, originalSp, interpreterDataAddress(frameMap, offsetAbiSpReg()));
+            }
+            for (int i = 0; i < gps.size(); i++) {
+                masm.str(64, gps.get(i), interpreterDataAddress(frameMap, offsetAbiGpArg(i)));
+            }
+            for (int i = 0; i < fps.size(); i++) {
+                masm.fstr(64, fps.get(i), interpreterDataAddress(frameMap, offsetAbiFpArg(i)));
+            }
+
+            /* AArch64 uses r8 for the indirect-result address. */
+            masm.str(64, r8, interpreterDataAddress(frameMap, offsetAbiGpRet()));
+
+            /* Adapt the trampoline registers and captured frame address to the Java signature. */
+            masm.mov(64, gps.get(0), r11);
+            masm.mov(64, gps.get(1), r12);
+            masm.add(64, gps.get(2), sp, frameMap.offsetForStackSlot(frameMap.getInterpreterData()));
+        }
+
+        @Override
+        public void leave(CompilationResultBuilder crb) {
+            AArch64MacroAssembler masm = (AArch64MacroAssembler) crb.asm;
+            /* The Java helper returns the thread-local upcall data pointer in r0. */
+            masm.mov(64, r11, r0);
+            masm.ldr(64, r0, createImmediateAddress(64, IMMEDIATE_UNSIGNED_SCALED, r11, offsetAbiGpArg(0)));
+            masm.ldr(64, r1, createImmediateAddress(64, IMMEDIATE_UNSIGNED_SCALED, r11, offsetAbiGpArg(1)));
+            masm.fldr(128, v0, createImmediateAddress(128, IMMEDIATE_UNSIGNED_SCALED, r11, offsetAbiFpArg(0)));
+            masm.fldr(128, v1, createImmediateAddress(128, IMMEDIATE_UNSIGNED_SCALED, r11, offsetAbiFpArg(2)));
+            masm.fldr(128, v2, createImmediateAddress(128, IMMEDIATE_UNSIGNED_SCALED, r11, offsetAbiFpArg(4)));
+            masm.fldr(128, v3, createImmediateAddress(128, IMMEDIATE_UNSIGNED_SCALED, r11, offsetAbiFpArg(6)));
+            super.leave(crb);
+        }
+    }
+
+    private static AArch64Address interpreterDataAddress(SubstrateAArch64Backend.SubstrateAArch64FrameMap frameMap, int offset) {
+        return createImmediateAddress(64, IMMEDIATE_UNSIGNED_SCALED, sp, frameMap.offsetForStackSlot(frameMap.getInterpreterData()) + offset);
+    }
+
+    private static AArch64Address interpreterLeaveDataAddress(SubstrateAArch64Backend.SubstrateAArch64FrameMap frameMap, int offset) {
+        return createImmediateAddress(64, IMMEDIATE_UNSIGNED_SCALED, sp, frameMap.offsetForStackSlot(frameMap.getInterpreterLeaveData()) + offset);
+    }
+
     public static class InterpreterLeaveStubContext extends SubstrateAArch64Backend.SubstrateAArch64FrameContext {
 
         public InterpreterLeaveStubContext(SharedMethod method) {
@@ -417,11 +477,12 @@ public class AArch64InterpreterStubs {
         public void enter(CompilationResultBuilder crb) {
             super.enter(crb);
             AArch64MacroAssembler masm = (AArch64MacroAssembler) crb.asm;
+            SubstrateAArch64Backend.SubstrateAArch64FrameMap frameMap = (SubstrateAArch64Backend.SubstrateAArch64FrameMap) crb.frameMap;
 
-            /* sp points to a reserved stack slot for this stub */
+            /* Persistent leave metadata is stored in a dedicated frame slot. */
 
             /* arg3: true if the result of the function is in a floating-point register */
-            masm.str(64, r3, createImmediateAddress(64, IMMEDIATE_UNSIGNED_SCALED, sp, 0));
+            masm.str(64, r3, interpreterLeaveDataAddress(frameMap, 0));
 
             masm.sub(64, sp, sp, r2 /* variable stack size */);
         }
@@ -429,6 +490,7 @@ public class AArch64InterpreterStubs {
         @Override
         public void leave(CompilationResultBuilder crb) {
             AArch64MacroAssembler masm = (AArch64MacroAssembler) crb.asm;
+            SubstrateAArch64Backend.SubstrateAArch64FrameMap frameMap = (SubstrateAArch64Backend.SubstrateAArch64FrameMap) crb.frameMap;
             SubstrateAArch64RegisterConfig registerConfig = ((SubstrateAArch64RegisterConfig) crb.frameMap.getRegisterConfig());
             List<Register> gps = registerConfig.getJavaGeneralParameterRegs();
             List<Register> fps = registerConfig.getFloatingPointParameterRegs();
@@ -486,7 +548,7 @@ public class AArch64InterpreterStubs {
 
             Label gpResult = new Label();
             /* The leave stub returns a long, so check whether the actual call returned in v0. */
-            masm.ldr(64, r2, createImmediateAddress(64, IMMEDIATE_UNSIGNED_SCALED, sp, 0));
+            masm.ldr(64, r2, interpreterLeaveDataAddress(frameMap, 0));
             masm.cbz(64, r2, gpResult);
             /* Return the raw float/double bits in r0. */
             masm.fmov(64, r0, v0);
@@ -506,11 +568,12 @@ public class AArch64InterpreterStubs {
         public void enter(CompilationResultBuilder crb) {
             super.enter(crb);
             AArch64MacroAssembler masm = (AArch64MacroAssembler) crb.asm;
+            SubstrateAArch64Backend.SubstrateAArch64FrameMap frameMap = (SubstrateAArch64Backend.SubstrateAArch64FrameMap) crb.frameMap;
 
-            /* sp points to two reserved stack slots for this stub */
+            /* Persistent leave metadata is stored in dedicated frame slots. */
 
             /* arg3: return flags used to preserve the required native return registers. */
-            masm.str(64, r3, createImmediateAddress(64, IMMEDIATE_UNSIGNED_SCALED, sp, 0));
+            masm.str(64, r3, interpreterLeaveDataAddress(frameMap, 0));
 
             /*
              * Interpreter data lives in the caller's stack. Do not preserve its absolute address
@@ -519,7 +582,7 @@ public class AArch64InterpreterStubs {
              */
             masm.mov(64, r11, sp);
             masm.sub(64, r11, r1, r11);
-            masm.str(64, r11, createImmediateAddress(64, IMMEDIATE_UNSIGNED_SCALED, sp, 8));
+            masm.str(64, r11, interpreterLeaveDataAddress(frameMap, 8));
 
             /*
              * Variable stack size. Compared to Java calls we have no deopt stack slot available to
@@ -533,6 +596,7 @@ public class AArch64InterpreterStubs {
         @Override
         public void leave(CompilationResultBuilder crb) {
             AArch64MacroAssembler masm = (AArch64MacroAssembler) crb.asm;
+            SubstrateAArch64Backend.SubstrateAArch64FrameMap frameMap = (SubstrateAArch64Backend.SubstrateAArch64FrameMap) crb.frameMap;
             SubstrateAArch64RegisterConfig registerConfig = ((SubstrateAArch64RegisterConfig) crb.frameMap.getRegisterConfig());
             List<Register> gps = registerConfig.getJavaGeneralParameterRegs();
             List<Register> fps = registerConfig.getFloatingPointParameterRegs();
@@ -591,7 +655,7 @@ public class AArch64InterpreterStubs {
                 masm.add(64, sp, sp, r19);
 
                 Register returnFlags = r2;
-                masm.ldr(64, returnFlags, createImmediateAddress(64, IMMEDIATE_UNSIGNED_SCALED, sp, 0));
+                masm.ldr(64, returnFlags, interpreterLeaveDataAddress(frameMap, 0));
 
                 Label noReturnBuffer = new Label();
                 masm.tst(64, returnFlags, NATIVE_DOWNCALL_RETURNS_IN_BUFFER);
@@ -601,14 +665,14 @@ public class AArch64InterpreterStubs {
                  * return register needed by an FFM aggregate return.
                  */
                 Register data = scratchRegister.getRegister();
-                masm.ldr(64, data, createImmediateAddress(64, IMMEDIATE_UNSIGNED_SCALED, sp, 8));
+                masm.ldr(64, data, interpreterLeaveDataAddress(frameMap, 8));
                 masm.add(64, data, sp, data);
                 masm.str(64, r0, createImmediateAddress(64, IMMEDIATE_SIGNED_UNSCALED, data, offsetAbiGpArg(0)));
                 masm.str(64, r1, createImmediateAddress(64, IMMEDIATE_SIGNED_UNSCALED, data, offsetAbiGpArg(1)));
-                masm.fstr(64, fps.get(0), createImmediateAddress(64, IMMEDIATE_SIGNED_UNSCALED, data, offsetAbiFpArg(0)));
-                masm.fstr(64, fps.get(1), createImmediateAddress(64, IMMEDIATE_SIGNED_UNSCALED, data, offsetAbiFpArg(1)));
-                masm.fstr(64, fps.get(2), createImmediateAddress(64, IMMEDIATE_SIGNED_UNSCALED, data, offsetAbiFpArg(2)));
-                masm.fstr(64, fps.get(3), createImmediateAddress(64, IMMEDIATE_SIGNED_UNSCALED, data, offsetAbiFpArg(3)));
+                masm.fstr(128, fps.get(0), createImmediateAddress(128, IMMEDIATE_SIGNED_UNSCALED, data, offsetAbiFpArg(0)));
+                masm.fstr(128, fps.get(1), createImmediateAddress(128, IMMEDIATE_SIGNED_UNSCALED, data, offsetAbiFpArg(2)));
+                masm.fstr(128, fps.get(2), createImmediateAddress(128, IMMEDIATE_SIGNED_UNSCALED, data, offsetAbiFpArg(4)));
+                masm.fstr(128, fps.get(3), createImmediateAddress(128, IMMEDIATE_SIGNED_UNSCALED, data, offsetAbiFpArg(6)));
                 masm.bind(noReturnBuffer);
 
                 Label gpResult = new Label();
@@ -627,17 +691,6 @@ public class AArch64InterpreterStubs {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static int sizeOfInterpreterData() {
         return NumUtil.roundUp(SizeOf.get(InterpreterDataAArch64.class), 0x10);
-    }
-
-    public static int additionalFrameSizeEnterStub() {
-        int wordSize = 8;
-        int deoptSlotSize = wordSize + wordSize /* for padding */;
-        return sizeOfInterpreterData() + deoptSlotSize;
-    }
-
-    public static int additionalFrameSizeLeaveStub() {
-        /* Reserve words for the FP-return flag and the stable interpreter data pointer. */
-        return 16;
     }
 
     @RawStructure
@@ -804,6 +857,22 @@ public class AArch64InterpreterStubs {
     @SingletonTraits(access = RuntimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class, other = DisallowLayered.class)
     public static class AArch64InterpreterAccessStubData implements InterpreterAccessStubData {
 
+        /* Stable per-thread ABI state and buffered-return storage for interpreter FFM upcalls. */
+        private static final FastThreadLocalBytes<Pointer> FFM_UPCALL_DATA = FastThreadLocalFactory.createBytes(
+                        () -> sizeOfInterpreterData() + ForeignUpcallPlan.MAX_RETURN_BUFFER_SIZE, "AArch64 interpreter FFM upcall data");
+
+        @Override
+        @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+        public Pointer getFFMUpcallData() {
+            return FFM_UPCALL_DATA.getAddress();
+        }
+
+        @Override
+        @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+        public Pointer getFFMUpcallReturnBuffer(Pointer upcallData) {
+            return upcallData.add(sizeOfInterpreterData());
+        }
+
         @Override
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
         public void setSp(Pointer data, Pointer stackBuffer) {
@@ -840,8 +909,9 @@ public class AArch64InterpreterStubs {
 
         @Override
         @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-        public long getGpArgumentAt(int cArgType, Pointer data, int pos) {
+        public long getGpArgumentAt(int cArgType, Pointer data) {
             InterpreterDataAArch64 p = (InterpreterDataAArch64) data;
+            int pos = PreparedSignature.isRegister(cArgType) ? PreparedSignature.getRegister(cArgType) : -1;
             return switch (pos) {
                 case 0 -> p.getAbiGpArg0();
                 case 1 -> p.getAbiGpArg1();
@@ -851,6 +921,7 @@ public class AArch64InterpreterStubs {
                 case 5 -> p.getAbiGpArg5();
                 case 6 -> p.getAbiGpArg6();
                 case 7 -> p.getAbiGpArg7();
+                case 8 -> p.getAbiGpRet();
                 default -> {
                     VMError.guarantee(PreparedSignature.isStackSlot(cArgType));
                     Pointer spVal = Word.pointer(p.getAbiSpReg());
@@ -861,8 +932,9 @@ public class AArch64InterpreterStubs {
 
         @Override
         @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-        public void setGpArgumentAt(int cArgType, Pointer data, int pos, long val, boolean incoming) {
+        public void setGpArgumentAt(int cArgType, Pointer data, long val, boolean incoming) {
             InterpreterDataAArch64 p = (InterpreterDataAArch64) data;
+            int pos = PreparedSignature.isRegister(cArgType) ? PreparedSignature.getRegister(cArgType) : -1;
             if (pos >= 0 && pos <= 7) {
                 VMError.guarantee(PreparedSignature.isRegister(cArgType));
                 switch (pos) {
@@ -889,7 +961,8 @@ public class AArch64InterpreterStubs {
 
         @Override
         @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
-        public void setGpArgumentAtNative(int cArgType, Pointer data, int pos, long val, boolean incoming) {
+        public void setGpArgumentAtNative(int cArgType, Pointer data, long val, boolean incoming) {
+            int pos = PreparedSignature.isRegister(cArgType) ? PreparedSignature.getRegister(cArgType) : -1;
             if (PreparedSignature.isRegister(cArgType) && pos == 8) {
                 /*
                  * AArch64 uses r8 for the indirect-result address. Store it in the otherwise
@@ -899,13 +972,14 @@ public class AArch64InterpreterStubs {
                 ((InterpreterDataAArch64) data).setAbiGpRet(val);
                 return;
             }
-            setGpArgumentAt(cArgType, data, pos, val, incoming);
+            setGpArgumentAt(cArgType, data, val, incoming);
         }
 
         @Override
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-        public long getFpArgumentAt(int cArgType, Pointer data, int pos) {
+        public long getFpArgumentAt(int cArgType, Pointer data) {
             InterpreterDataAArch64 p = (InterpreterDataAArch64) data;
+            int pos = PreparedSignature.isRegister(cArgType) ? PreparedSignature.getRegister(cArgType) : -1;
             return switch (pos) {
                 case 0 -> p.getAbiFpArg0();
                 case 1 -> p.getAbiFpArg1();
@@ -925,8 +999,9 @@ public class AArch64InterpreterStubs {
 
         @Override
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-        public void setFpArgumentAt(int cArgType, Pointer data, int pos, long val) {
+        public void setFpArgumentAt(int cArgType, Pointer data, long val) {
             InterpreterDataAArch64 p = (InterpreterDataAArch64) data;
+            int pos = PreparedSignature.isRegister(cArgType) ? PreparedSignature.getRegister(cArgType) : -1;
             switch (pos) {
                 case 0 -> p.setAbiFpArg0(val);
                 case 1 -> p.setAbiFpArg1(val);
@@ -987,15 +1062,38 @@ public class AArch64InterpreterStubs {
 
         @Override
         @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-        public long getFpResultAt(Pointer data, int index) {
+        public long getFpResultLaneAt(Pointer data, int registerIndex, int laneIndex) {
             InterpreterDataAArch64 p = (InterpreterDataAArch64) data;
-            return switch (index) {
+            VMError.guarantee(laneIndex >= 0 && laneIndex < 2);
+            return switch (registerIndex * 2 + laneIndex) {
                 case 0 -> p.getAbiFpArg0();
                 case 1 -> p.getAbiFpArg1();
                 case 2 -> p.getAbiFpArg2();
                 case 3 -> p.getAbiFpArg3();
+                case 4 -> p.getAbiFpArg4();
+                case 5 -> p.getAbiFpArg5();
+                case 6 -> p.getAbiFpArg6();
+                case 7 -> p.getAbiFpArg7();
                 default -> throw VMError.shouldNotReachHereAtRuntime();
             };
+        }
+
+        @Override
+        @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+        public void setFpResultLaneAt(Pointer data, int registerIndex, int laneIndex, long value) {
+            InterpreterDataAArch64 p = (InterpreterDataAArch64) data;
+            VMError.guarantee(laneIndex >= 0 && laneIndex < 2);
+            switch (registerIndex * 2 + laneIndex) {
+                case 0 -> p.setAbiFpArg0(value);
+                case 1 -> p.setAbiFpArg1(value);
+                case 2 -> p.setAbiFpArg2(value);
+                case 3 -> p.setAbiFpArg3(value);
+                case 4 -> p.setAbiFpArg4(value);
+                case 5 -> p.setAbiFpArg5(value);
+                case 6 -> p.setAbiFpArg6(value);
+                case 7 -> p.setAbiFpArg7(value);
+                default -> throw VMError.shouldNotReachHereAtRuntime();
+            }
         }
 
         @Override
@@ -1008,7 +1106,7 @@ public class AArch64InterpreterStubs {
 
     /**
      * Frame context for
-     * {@link com.oracle.svm.core.deopt.Deoptimizer.StubType#InterpreterDeoptEntryPointStub}. This
+     * {@link com.oracle.svm.jvmci.shared.meta.DeoptStub.StubType#InterpreterDeoptEntryPointStub}. This
      * transition restores the source-frame stack/base pointers and return address, then jumps to
      * the interpreter deoptimization entry point.
      */

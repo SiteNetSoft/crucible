@@ -159,6 +159,13 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
         }
 
         TypeElement typeElement = (TypeElement) element;
+        /*
+         * NodeParser processes proxyable nodes first. If it rejected the execute metadata, there is
+         * no valid signature to parse as an operation and a second model would lose those errors.
+         */
+        if (NodeParser.hasInvalidExecutionMetadata(typeElement)) {
+            return null;
+        }
         if (annotationMirrors.size() != 1) {
             throw new IllegalArgumentException(String.format("Expected element %s to have one %s annotation, but %d found.", typeElement.getSimpleName(), annotationType, annotationMirrors.size()));
         }
@@ -332,13 +339,9 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
 
         produceConstantOperandWarnings(customOperation, signature, mirror);
 
-        List<String> constantOperandBeforeNames = mergeConstantOperandNames(customOperation, constantOperands.before(), signatures, 0);
-        List<String> constantOperandAfterNames = mergeConstantOperandNames(customOperation, constantOperands.after(), signatures,
-                        constantOperands.before().size() + signature.dynamicOperandCount());
-        operation.constantOperandBeforeNames = constantOperandBeforeNames;
-        operation.constantOperandAfterNames = constantOperandAfterNames;
-        operation.operationBeginArguments = createOperationConstantArguments(constantOperands.before(), constantOperandBeforeNames);
-        operation.operationEndArguments = createOperationConstantArguments(constantOperands.after(), constantOperandAfterNames);
+        operation.setOperationBeginArguments(createOperationConstantArguments(customOperation, constantOperands.before(), signatures, 0));
+        operation.setOperationEndArguments(createOperationConstantArguments(customOperation, constantOperands.after(), signatures,
+                        constantOperands.before().size() + signature.dynamicOperandCount()));
 
         createCustomInstruction(customOperation, generatedNode, signature, name);
 
@@ -352,23 +355,53 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
     }
 
     private void parseStoreBytecodeIndex(AnnotationMirror mirror, OperationModel operation) {
-        if (!parent.storeBciInFrame) {
-            return;
-        }
-
         CustomOperationModel custom = operation.customModel;
         if (custom == null) {
             return;
         }
 
+        if (!parent.needsBciSlot()) {
+            if (forProxyValidation || operation.getNodeData() == null) {
+                return;
+            }
+            AnnotationMirror proxyableMirror = resolveProxyableAnnotationMirror(mirror);
+            Boolean explicitStore = proxyableMirror == null ? null : ElementUtils.getAnnotationValue(Boolean.class, proxyableMirror, "storeBytecodeIndex", false);
+            AnnotationValue proxyValue = resolveProxyableAnnotationValue(mirror);
+            boolean proxy = proxyValue != null;
+            String message = "Explicit bytecode index storage has no effect because this interpreter does not allocate a bytecode index frame slot.";
+            boolean annotatedSpecialization = false;
+            for (SpecializationData s : operation.getNodeData().getReachableSpecializations()) {
+                if (s.getMethod() == null) {
+                    continue;
+                }
+                AnnotationMirror store = ElementUtils.findAnnotationMirror(s.getMethod(), types.StoreBytecodeIndex);
+                if (store != null) {
+                    annotatedSpecialization = true;
+                    if (!proxy) {
+                        s.addSuppressableWarning(TruffleSuppressedWarnings.INTERPRETED_PERFORMANCE, store, null, message);
+                    }
+                }
+            }
+            if (proxy && (Boolean.TRUE.equals(explicitStore) || annotatedSpecialization)) {
+                parent.addSuppressableWarning(TruffleSuppressedWarnings.INTERPRETED_PERFORMANCE, mirror, proxyValue, message);
+            } else if (!proxy && Boolean.TRUE.equals(explicitStore)) {
+                custom.addSuppressableWarning(TruffleSuppressedWarnings.INTERPRETED_PERFORMANCE, message);
+            }
+            return;
+        }
+
         if (ElementUtils.typeEquals(mirror.getAnnotationType(), types.Yield)) {
-            // Since the frame escapes, yields always store the bytecode index.
-            custom.setStoreBytecodeIndex(true);
+            // Escaping frames require automatic storage, but MANUAL only stores on request.
+            custom.setStoreBytecodeIndex(parent.bytecodeIndexMode != BytecodeDSLModel.BytecodeIndexMode.MANUAL);
             return;
         }
 
         AnnotationMirror proxyableMirror = resolveProxyableAnnotationMirror(mirror);
-        custom.setStoreBytecodeIndex(ElementUtils.getAnnotationValue(Boolean.class, proxyableMirror, "storeBytecodeIndex", false));
+        Boolean storeBytecodeIndexValue = ElementUtils.getAnnotationValue(Boolean.class, proxyableMirror, "storeBytecodeIndex", false);
+        if (storeBytecodeIndexValue == null && parent.bytecodeIndexMode == BytecodeDSLModel.BytecodeIndexMode.MANUAL) {
+            storeBytecodeIndexValue = false;
+        }
+        custom.setStoreBytecodeIndex(storeBytecodeIndexValue);
 
         if (operation.getNodeData() == null) {
             return;
@@ -376,17 +409,18 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
 
         if (forProxyValidation && !custom.isStoreBytecodeIndexSet()) {
             /*
-             * We do not know whether storeBytecodeIndexInFrame is set when we validate nodes
-             * for @OperationProxy.Proxyable. Hence we emit a warning for @OperationProxy if its not
-             * yet set but needed. We then only continue validation if
-             * OperationProxy.Proxyable(storeBytecodeIndex=true|false) is explictly set. This avoids
-             * emitting warnings for all nodes even if they are not used for a root node without
-             * storeBytecodeIndexInFrame.
+             * We do not know the bytecode index mode when we validate nodes for
+             * @OperationProxy.Proxyable. Hence we emit a warning for @OperationProxy if it is not yet
+             * set but needed. We then only continue validation if
+             * OperationProxy.Proxyable(storeBytecodeIndex=true|false) is explicitly set. This
+             * avoids emitting warnings for all nodes even if they are not used by an interpreter
+             * that automatically stores bytecode indices.
              */
             return;
         }
 
-        if (custom.inferStoreBytecodeIndex() && !custom.isStoreBytecodeIndexSet()) {
+        boolean reportOptimizationWarnings = parent.bytecodeIndexMode == BytecodeDSLModel.BytecodeIndexMode.FRAME;
+        if (reportOptimizationWarnings && custom.inferStoreBytecodeIndex() && !custom.isStoreBytecodeIndexSet()) {
             MessageContainer targetMessageContainer;
             AnnotationMirror proxyMirror;
             AnnotationValue proxyValue;
@@ -423,7 +457,7 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
             return;
         }
 
-        if (custom.isStoreBytecodeIndexSet() && custom.isStoreBytecodeIndex() && !custom.inferStoreBytecodeIndex()) {
+        if (reportOptimizationWarnings && custom.isStoreBytecodeIndexSet() && custom.isStoreBytecodeIndex() && !custom.inferStoreBytecodeIndex()) {
             custom.addSuppressableWarning(
                             TruffleSuppressedWarnings.INTERPRETED_PERFORMANCE,
                             "The attribute @%s(storeBytecodeIndex=true) is set, but the DSL infers that this operation does need an updated bytecode index. Please suppress this warning if the DSL is wrong and the operation does need it.",
@@ -448,23 +482,6 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
                 }
             }
         }
-    }
-
-    private static List<String> mergeConstantOperandNames(CustomOperationModel customOperation, List<ConstantOperandModel> constantOperands, List<Signature> signatures,
-                    int operandOffset) {
-        List<String> result = new ArrayList<>();
-        for (int i = 0; i < constantOperands.size(); i++) {
-            ConstantOperandModel constantOperand = constantOperands.get(i);
-            List<String> operandNames = getConstantOperandNames(signatures, constantOperand, operandOffset + i);
-            if (operandNames.size() > 1) {
-                customOperation.addWarning(constantOperand.mirror(), null,
-                                "Specializations use multiple different names for this operand (%s). It is recommended to use the same name in each specialization or to explicitly provide a name for the operand.",
-                                operandNames);
-            }
-            // Take the first name.
-            result.add(operandNames.getFirst());
-        }
-        return result;
     }
 
     private void produceConstantOperandWarnings(CustomOperationModel customOperation, Signature polymorphicSignature, AnnotationMirror mirror) {
@@ -664,14 +681,18 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
         }
     }
 
-    private OperationArgument[] createOperationConstantArguments(List<ConstantOperandModel> operands, List<String> operandNames) {
-        if (operands.size() != operandNames.size()) {
-            throw new AssertionError("Operands and operand names have different sizes (%d vs. %d)".formatted(operands.size(), operandNames.size()));
-        }
-        OperationArgument[] arguments = new OperationArgument[operandNames.size()];
-        for (int i = 0; i < operandNames.size(); i++) {
-            ConstantOperandModel constantOperand = operands.get(i);
-            String argumentName = operandNames.get(i);
+    private OperationArgument[] createOperationConstantArguments(CustomOperationModel customOperation, List<ConstantOperandModel> constantOperands, List<Signature> signatures, int operandOffset) {
+        OperationArgument[] arguments = new OperationArgument[constantOperands.size()];
+        for (int i = 0; i < arguments.length; i++) {
+            ConstantOperandModel constantOperand = constantOperands.get(i);
+            List<String> operandNames = getConstantOperandNames(signatures, constantOperand, operandOffset + i);
+            if (operandNames.size() > 1) {
+                customOperation.addWarning(constantOperand.mirror(), null,
+                                "Specializations use multiple different names for this operand (%s). It is recommended to use the same name in each specialization or to explicitly provide a name for the operand.",
+                                operandNames);
+            }
+            // Take the first name.
+            String logicalName = operandNames.getFirst();
             TypeMirror builderType;
             OperationArgument.Encoding encoding;
             // Special cases: local accessors are supplied by BytecodeLocal builder arguments.
@@ -685,7 +706,7 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
                 builderType = constantOperand.type();
                 encoding = OperationArgument.Encoding.CONSTANT;
             }
-            arguments[i] = new OperationArgument(builderType, encoding, sanitizeConstantArgumentName(argumentName), constantOperand.doc(), Optional.of(constantOperand));
+            arguments[i] = new OperationArgument(builderType, encoding, sanitizeConstantArgumentName(logicalName), logicalName, constantOperand.doc(), Optional.of(constantOperand));
         }
         return arguments;
     }
@@ -1051,21 +1072,28 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
         }
 
         OperationModel operation = customOperation.operation;
-        List<ConstantOperandModel> constantOperandsBefore = operation.constantOperands.before();
-        for (int i = 0; i < constantOperandsBefore.size(); i++) {
-            Operand operand = signature.constantOperands().get(i);
-            if (!operand.isConstant() || operand.constant() != constantOperandsBefore.get(i)) {
-                throw new AssertionError("Operand should be the i-th constant operand before, but was " + operand);
+        int operandIndex = 0;
+        for (OperationArgument argument : operation.operationBeginArguments) {
+            if (argument.constantOperand().isEmpty()) {
+                continue;
             }
-            instr.addConstantOperandImmediate(operand, operation.getConstantOperandBeforeName(i));
+            ConstantOperandModel constantOperand = argument.constantOperand().get();
+            Operand operand = signature.constantOperands().get(operandIndex++);
+            if (!operand.isConstant() || operand.constant() != constantOperand) {
+                throw new AssertionError("Operand should be a constant operand before, but was " + operand);
+            }
+            instr.addConstantOperandImmediate(operand, argument.logicalName());
         }
-        List<ConstantOperandModel> constantOperandsAfter = operation.constantOperands.after();
-        for (int i = 0; i < constantOperandsAfter.size(); i++) {
-            Operand operand = signature.constantOperands().get(constantOperandsBefore.size() + i);
-            if (!operand.isConstant() || operand.constant() != constantOperandsAfter.get(i)) {
-                throw new AssertionError("Operand should be the i-th constant operand after, but was " + operand);
+        for (OperationArgument argument : operation.operationEndArguments) {
+            if (argument.constantOperand().isEmpty()) {
+                continue;
             }
-            instr.addConstantOperandImmediate(operand, operation.getConstantOperandAfterName(i));
+            ConstantOperandModel constantOperand = argument.constantOperand().get();
+            Operand operand = signature.constantOperands().get(operandIndex++);
+            if (!operand.isConstant() || operand.constant() != constantOperand) {
+                throw new AssertionError("Operand should be a constant operand after, but was " + operand);
+            }
+            instr.addConstantOperandImmediate(operand, argument.logicalName());
         }
 
         if (customOperation.isCustomYield()) {
@@ -1149,11 +1177,24 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
      * Parses each specialization to a signature. Returns the list of signatures, or null if any of
      * them had errors.
      */
-    public static List<Signature> parseSpecializationSignatures(List<ExecutableElement> specializations, MessageContainer customOperation, ConstantOperandsModel constantOperands) {
+    public static List<Signature> parseSpecializationSignatures(List<ExecutableElement> specializations, NodeData node, ConstantOperandsModel constantOperands) {
+        return parseSpecializationSignatures(specializations, node, constantOperands, node.isBindFrame());
+    }
+
+    public static List<Signature> parseSpecializationSignatures(List<ExecutableElement> specializations, CustomOperationModel customOperation, ConstantOperandsModel constantOperands) {
+        boolean bindFrame = true;
+        AnnotationMirror annotation = ElementUtils.findAnnotationMirror(customOperation.getTemplateType(), types().OperationProxy_Proxyable);
+        if (annotation != null) {
+            bindFrame = ElementUtils.getAnnotationValue(Boolean.class, annotation, "bindFrame");
+        }
+        return parseSpecializationSignatures(specializations, customOperation, constantOperands, bindFrame);
+    }
+
+    private static List<Signature> parseSpecializationSignatures(List<ExecutableElement> specializations, MessageContainer customOperation, ConstantOperandsModel constantOperands, boolean bindFrame) {
         List<Signature> signatures = new ArrayList<>(specializations.size());
         SpecializationSignatureParser parser = new SpecializationSignatureParser(ProcessorContext.getInstance());
         for (ExecutableElement specialization : specializations) {
-            signatures.add(parser.parse(specialization, customOperation, constantOperands));
+            signatures.add(parser.parse(specialization, customOperation, constantOperands, bindFrame));
         }
         return signatures;
     }

@@ -42,6 +42,7 @@ package org.graalvm.wasm.api;
 
 import static org.graalvm.wasm.WasmMath.minUnsigned;
 import static org.graalvm.wasm.api.JsConstants.JS_LIMITS;
+import static org.graalvm.wasm.constants.Sizes.MAX_MEMORY_64_DECLARATION_SIZE;
 import static org.graalvm.wasm.constants.Sizes.MAX_MEMORY_DECLARATION_SIZE;
 import static org.graalvm.wasm.constants.Sizes.NO_MEMORY_MAXIMUM;
 
@@ -77,14 +78,6 @@ import org.graalvm.wasm.globals.WasmGlobal;
 import org.graalvm.wasm.memory.WasmMemory;
 import org.graalvm.wasm.memory.WasmMemoryFactory;
 import org.graalvm.wasm.memory.WasmMemoryLibrary;
-
-import com.oracle.truffle.api.CallTarget;
-import com.oracle.truffle.api.CompilerAsserts;
-import com.oracle.truffle.api.interop.InteropException;
-import com.oracle.truffle.api.interop.InteropLibrary;
-import com.oracle.truffle.api.interop.UnsupportedMessageException;
-import com.oracle.truffle.api.nodes.Node;
-import com.oracle.truffle.api.source.Source;
 import org.graalvm.wasm.struct.WasmStruct;
 import org.graalvm.wasm.types.AbstractHeapType;
 import org.graalvm.wasm.types.DefinedType;
@@ -95,6 +88,14 @@ import org.graalvm.wasm.types.ReferenceType;
 import org.graalvm.wasm.types.SubType;
 import org.graalvm.wasm.types.ValueType;
 import org.graalvm.wasm.types.VectorType;
+
+import com.oracle.truffle.api.CallTarget;
+import com.oracle.truffle.api.CompilerAsserts;
+import com.oracle.truffle.api.interop.InteropException;
+import com.oracle.truffle.api.interop.InteropLibrary;
+import com.oracle.truffle.api.interop.UnsupportedMessageException;
+import com.oracle.truffle.api.nodes.Node;
+import com.oracle.truffle.api.source.Source;
 
 public class WebAssembly extends Dictionary {
     private final WasmContext currentContext;
@@ -122,6 +123,7 @@ public class WebAssembly extends Dictionary {
         addMember("mem_alloc", new Executable(WebAssembly::memAlloc));
         addMember("mem_grow", new Executable(WebAssembly::memGrow));
         addMember("mem_max", new Executable(WebAssembly::memMax));
+        addMember("mem_has_address_type_64", new Executable(WebAssembly::memHasAddressType64));
         addMember("mem_set_grow_callback", new Executable(WebAssembly::memSetGrowCallback));
         addMember("mem_as_byte_buffer", new Executable(WebAssembly::memAsByteBuffer));
         addMember("mem_set_notify_callback", new Executable(WebAssembly::memSetNotifyCallback));
@@ -489,7 +491,7 @@ public class WebAssembly extends Dictionary {
             throw new WasmJsApiException(WasmJsApiException.Kind.TypeError, "64-bit indexed tables require wasm.Memory64");
         }
         if (Long.compareUnsigned(initial, maximum) > 0) {
-            throw new WasmJsApiException(WasmJsApiException.Kind.RangeError, "Min table size exceeds max memory size");
+            throw new WasmJsApiException(WasmJsApiException.Kind.RangeError, "Min table size exceeds max table size");
         }
         if (Long.compareUnsigned(initial, JS_LIMITS.tableInstanceSizeLimit()) > 0) {
             throw new WasmJsApiException(WasmJsApiException.Kind.RangeError, "Min table size exceeds implementation limit");
@@ -499,6 +501,9 @@ public class WebAssembly extends Dictionary {
         }
         if (!refTypes && !ReferenceType.FUNCREF.equals(elemType)) {
             throw new WasmJsApiException(WasmJsApiException.Kind.TypeError, "Element type must be anyfunc. Enable wasm.BulkMemoryAndRefTypes to support other reference types");
+        }
+        if (!elemType.matchesValue(initialValue)) {
+            throw new WasmJsApiException(WasmJsApiException.Kind.TypeError, "Invalid initial value of table elements");
         }
         final int maxAllowedSize = (int) minUnsigned(maximum, Integer.toUnsignedLong(JS_LIMITS.tableInstanceSizeLimit()));
         return new WasmTable(initial, maximum, maxAllowedSize, (ReferenceType) elemType, initialValue, indexType64);
@@ -528,6 +533,9 @@ public class WebAssembly extends Dictionary {
     }
 
     public static long tableGrow(WasmTable table, long delta, Object ref) {
+        if (!table.elemType().matchesValue(ref)) {
+            throw new WasmJsApiException(WasmJsApiException.Kind.TypeError, "Invalid table element");
+        }
         final long result = table.grow(delta, ref);
         if (result == -1) {
             throw new WasmJsApiException(WasmJsApiException.Kind.RangeError, "Cannot grow table above max limit");
@@ -716,11 +724,12 @@ public class WebAssembly extends Dictionary {
     }
 
     private static String memoryTypeToInteropString(WasmModule module, int memoryIndex) {
+        String addressType = module.memoryHasIndexType64(memoryIndex) ? "i64" : "i32";
         String shared = module.memoryIsShared(memoryIndex) ? "shared" : "single";
         if (module.memoryHasMaximumSize(memoryIndex)) {
-            return shared + " " + Long.toUnsignedString(module.memoryMaximumSize(memoryIndex));
+            return addressType + " " + shared + " " + Long.toUnsignedString(module.memoryMaximumSize(memoryIndex));
         }
-        return shared;
+        return addressType + " " + shared;
     }
 
     private static String globalValueTypeToInteropString(WasmModule module, int globalIndex) {
@@ -764,23 +773,43 @@ public class WebAssembly extends Dictionary {
         } else {
             shared = false;
         }
-        return memAlloc(initialSize, maximumSize, shared);
+        final boolean addressType64;
+        if (args.length > 3) {
+            try {
+                addressType64 = lib.asBoolean(args[3]);
+            } catch (UnsupportedMessageException e) {
+                throw new WasmJsApiException(WasmJsApiException.Kind.TypeError, "Memory address type flag must be convertible to boolean");
+            }
+        } else {
+            addressType64 = false;
+        }
+        return memAlloc(initialSize, maximumSize, shared, addressType64);
     }
 
     public static WasmMemory memAlloc(long initial, long maximum, boolean shared) {
+        return memAlloc(initial, maximum, shared, false);
+    }
+
+    public static WasmMemory memAlloc(long initial, long maximum, boolean shared, boolean addressType64) {
         final WasmContext context = WasmContext.get(null);
+        if (addressType64 && !context.getContextOptions().supportMemory64()) {
+            throw new WasmJsApiException(WasmJsApiException.Kind.TypeError, "64-bit indexed memories require wasm.Memory64");
+        }
         boolean useUnsafeMemory = context.getContextOptions().useUnsafeMemory();
         boolean directByteBufferMemoryAccess = context.getContextOptions().directByteBufferMemoryAccess();
         if (shared && maximum == NO_MEMORY_MAXIMUM) {
             throw new WasmJsApiException(WasmJsApiException.Kind.TypeError, "Shared memory must have a maximum size");
         }
-        final long effectiveMaximum = maximum == NO_MEMORY_MAXIMUM ? MAX_MEMORY_DECLARATION_SIZE : maximum;
+        final long declarationLimit = addressType64 ? MAX_MEMORY_64_DECLARATION_SIZE : MAX_MEMORY_DECLARATION_SIZE;
+        final long effectiveMaximum = maximum == NO_MEMORY_MAXIMUM ? declarationLimit : maximum;
         if (Long.compareUnsigned(initial, effectiveMaximum) > 0) {
             throw new WasmJsApiException(WasmJsApiException.Kind.RangeError, "Min memory size exceeds max memory size");
+        } else if (Long.compareUnsigned(effectiveMaximum, declarationLimit) > 0) {
+            throw new WasmJsApiException(WasmJsApiException.Kind.RangeError, "Max memory size exceeds declaration limit");
         } else if (Long.compareUnsigned(initial, WasmMemoryFactory.getMaximumAllowedSize(shared, useUnsafeMemory, directByteBufferMemoryAccess)) > 0) {
             throw new WasmJsApiException(WasmJsApiException.Kind.RangeError, "Min memory size exceeds implementation limit");
         }
-        return WasmMemoryFactory.createMemory(initial, maximum, false, shared, useUnsafeMemory, directByteBufferMemoryAccess, context);
+        return WasmMemoryFactory.createMemory(initial, maximum, addressType64, shared, useUnsafeMemory, directByteBufferMemoryAccess, context);
     }
 
     private static Object memGrow(Object[] args) {
@@ -788,19 +817,32 @@ public class WebAssembly extends Dictionary {
         if (!(args[0] instanceof WasmMemory memory)) {
             throw new WasmJsApiException(WasmJsApiException.Kind.TypeError, "First argument must be wasm memory");
         }
-        if (!(args[1] instanceof Integer)) {
-            throw new WasmJsApiException(WasmJsApiException.Kind.TypeError, "Second argument must be integer");
-        }
-        int delta = (Integer) args[1];
+        final long delta = asMemoryAddress(args[1], memory.hasIndexType64());
         return memGrow(memory, delta);
     }
 
-    public static long memGrow(WasmMemory memory, int delta) {
+    private static long asMemoryAddress(Object value, boolean addressType64) {
+        final long address;
+        try {
+            address = InteropLibrary.getUncached().asLong(value);
+        } catch (UnsupportedMessageException e) {
+            throw new WasmJsApiException(WasmJsApiException.Kind.TypeError, "Memory address must be convertible to a 64-bit integer");
+        }
+        if (!addressType64 && (address < 0 || address > 0xFFFF_FFFFL)) {
+            throw new WasmJsApiException(WasmJsApiException.Kind.TypeError, "32-bit memory address must be a non-negative unsigned 32-bit integer");
+        }
+        return address;
+    }
+
+    public static long memGrow(WasmMemory memory, long delta) {
         WasmMemoryLibrary memoryLib = WasmMemoryLibrary.getUncached();
         final long previousSize = memoryLib.grow(memory, delta);
         if (previousSize == -1) {
-            final long targetSize = Math.addExact(memoryLib.size(memory), delta);
-            final boolean exceedsDeclaredMaximum = memory.hasDeclaredMaxSize() && Long.compareUnsigned(targetSize, memory.declaredMaxSize()) > 0;
+            boolean exceedsDeclaredMaximum = false;
+            if (memory.hasDeclaredMaxSize()) {
+                final long remainingSize = memory.declaredMaxSize() - memoryLib.size(memory);
+                exceedsDeclaredMaximum = Long.compareUnsigned(delta, remainingSize) > 0;
+            }
             throw new WasmJsApiException(WasmJsApiException.Kind.RangeError, exceedsDeclaredMaximum ? "Cannot grow memory above max limit" : "Cannot grow memory above implementation limit");
         }
         return previousSize;
@@ -816,6 +858,14 @@ public class WebAssembly extends Dictionary {
 
     public static long memMax(WasmMemory memory) {
         return memory.declaredMaxSize();
+    }
+
+    private static Object memHasAddressType64(Object[] args) {
+        checkArgumentCount(args, 1);
+        if (!(args[0] instanceof WasmMemory memory)) {
+            throw new WasmJsApiException(WasmJsApiException.Kind.TypeError, "First argument must be wasm memory");
+        }
+        return memory.hasIndexType64();
     }
 
     private static Object memSetGrowCallback(Object[] args) {

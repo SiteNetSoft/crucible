@@ -34,7 +34,6 @@ import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -47,9 +46,10 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
-import com.oracle.svm.core.config.ObjectLayout;
+import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Pair;
 import org.graalvm.nativeimage.ImageSingletons;
@@ -71,7 +71,7 @@ import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.core.code.CodeInfo;
+import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.core.code.CodeInfoAccess;
 import com.oracle.svm.core.code.CodeInfoEncoder;
 import com.oracle.svm.core.code.CodeInfoQueryResult;
@@ -86,10 +86,10 @@ import com.oracle.svm.core.configure.ConditionalRuntimeValue;
 import com.oracle.svm.core.deopt.DeoptEntryInfopoint;
 import com.oracle.svm.core.graal.code.SubstrateDataBuilder;
 import com.oracle.svm.core.graal.nodes.TLABObjectHeaderConstant;
-import com.oracle.svm.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
+import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.meta.CompressedNullConstant;
-import com.oracle.svm.core.meta.MethodPointer;
 import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
 import com.oracle.svm.core.sampler.CallStackFrameMethodInfo;
 import com.oracle.svm.core.util.Counter;
@@ -99,6 +99,7 @@ import com.oracle.svm.hosted.code.CodeSectionLayouter;
 import com.oracle.svm.hosted.code.DeoptimizationUtils;
 import com.oracle.svm.hosted.code.HostedImageHeapConstantPatch;
 import com.oracle.svm.hosted.code.SortByMethodNameCodeSectionLayouter;
+import com.oracle.svm.hosted.code.FrameInfoRetention;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives.DeoptSourceFrameInfo;
 import com.oracle.svm.hosted.image.NativeImage.NativeTextSectionImpl;
@@ -112,6 +113,7 @@ import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.option.HostedOptionValues;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.code.CompilationResult;
@@ -132,6 +134,7 @@ import jdk.vm.ci.meta.Constant;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.VMConstant;
 
 public abstract class NativeImageCodeCache {
@@ -166,7 +169,7 @@ public abstract class NativeImageCodeCache {
 
     protected final Platform targetPlatform;
 
-    private final DataSection dataSection;
+    protected final DataSection dataSection;
 
     private final Map<Constant, Object> constantReasons = new HashMap<>();
 
@@ -296,42 +299,66 @@ public abstract class NativeImageCodeCache {
     public abstract void layoutMethods(DebugContext debug, BigBang bb);
 
     public void layoutConstants() {
-        ImageHeapReasonSupport reasonSupport = imageHeap.reasonSupport;
+        collectConstants(deterministicCompilationUnitOrderForConstantLayout, (_, compilation) -> dataSection.addAll(compilation.getDataSection()));
+        closeDataSection(dataSection);
+    }
+
+    protected final void collectConstants(List<Pair<HostedMethod, CompilationResult>> compilations, BiConsumer<HostedMethod, CompilationResult> collectData) {
         DeadlockWatchdog watchdog = ImageSingletons.lookup(DeadlockWatchdog.class);
-        for (Pair<HostedMethod, CompilationResult> pair : deterministicCompilationUnitOrderForConstantLayout) {
+        for (Pair<HostedMethod, CompilationResult> pair : compilations) {
             CompilationResult compilation = pair.getRight();
-            for (DataSection.Data data : compilation.getDataSection()) {
-                if (data instanceof SubstrateDataBuilder.ObjectData) {
-                    JavaConstant constant = ((SubstrateDataBuilder.ObjectData) data).getConstant();
-                    constantReasons.put(constant, reasonSupport.compilation(compilation));
-                }
-            }
-
-            dataSection.addAll(compilation.getDataSection());
-
-            for (DataPatch patch : compilation.getDataPatches()) {
-                if (patch.reference instanceof ConstantReference) {
-                    VMConstant constant = ((ConstantReference) patch.reference).getConstant();
-                    constantReasons.put(constant, reasonSupport.compilation(compilation));
-                }
-            }
+            recordConstantsForCompilation(compilation);
+            collectData.accept(pair.getLeft(), compilation);
             watchdog.recordActivity();
         }
-        dataSection.close(HostedOptionValues.singleton().get(), 1);
+    }
+
+    /** Request compilation reasons only for object data or constant-reference patches. */
+    private void recordConstantsForCompilation(CompilationResult compilation) {
+        ImageHeapReasonSupport reasonSupport = imageHeap.reasonSupport;
+
+        for (DataSection.Data data : compilation.getDataSection()) {
+            if (data instanceof SubstrateDataBuilder.ObjectData objectData) {
+                constantReasons.put(objectData.getConstant(), reasonSupport.compilation(compilation));
+            }
+        }
+
+        for (DataPatch patch : compilation.getDataPatches()) {
+            if (patch.reference instanceof ConstantReference) {
+                VMConstant constant = ((ConstantReference) patch.reference).getConstant();
+                constantReasons.put(constant, reasonSupport.compilation(compilation));
+            }
+        }
+    }
+
+    protected static void closeDataSection(DataSection section) {
+        section.close(HostedOptionValues.singleton().get(), 1);
+    }
+
+    protected final List<Pair<HostedMethod, CompilationResult>> getDeterministicCompilationUnitOrderForConstantLayout() {
+        return deterministicCompilationUnitOrderForConstantLayout;
     }
 
     /** Get constants embedded in the data section and compilation results. */
     public Map<Constant, Object> initAndGetEmbeddedConstants() {
         VMError.guarantee(BuildPhaseProvider.isCompilationFinished(), "Code cache embedded constants are available only after compilation.");
         VMError.guarantee(embeddedConstants.isEmpty(), "Embedded constants are already computed.");
-        ImageHeapReasonSupport reasonSupport = imageHeap.reasonSupport;
+        collectEmbeddedConstants(dataSection, deterministicCompilationUnitOrderForConstantLayout);
+        return embeddedConstants;
+    }
 
-        for (DataSection.Data data : dataSection) {
+    protected static void collectDataSectionConstants(DataSection section, Map<Constant, Object> constants, Object reason) {
+        for (DataSection.Data data : section) {
             if (data instanceof SubstrateDataBuilder.ObjectData objectData) {
-                embeddedConstants.put(objectData.getConstant(), reasonSupport.dataSection());
+                constants.putIfAbsent(objectData.getConstant(), reason);
             }
         }
-        for (Pair<HostedMethod, CompilationResult> pair : deterministicCompilationUnitOrderForConstantLayout) {
+    }
+
+    private void collectEmbeddedConstants(DataSection section, List<Pair<HostedMethod, CompilationResult>> compilations) {
+        collectDataSectionConstants(section, embeddedConstants, imageHeap.reasonSupport.dataSection());
+
+        for (Pair<HostedMethod, CompilationResult> pair : compilations) {
             BytecodePosition position = AbstractAnalysisEngine.syntheticSourcePosition(pair.getLeft().getWrapped());
             CompilationResult compilationResult = pair.getRight();
             for (DataPatch patch : compilationResult.getDataPatches()) {
@@ -355,7 +382,6 @@ public abstract class NativeImageCodeCache {
                 }
             }
         }
-        return embeddedConstants;
     }
 
     public Map<Constant, Object> getEmbeddedConstants() {
@@ -390,16 +416,12 @@ public abstract class NativeImageCodeCache {
         imageHeap.addConstant((JavaConstant) constant, false, reason != null ? reason : constantReasons.get(constant));
     }
 
-    protected int getConstantsSize() {
-        return dataSection.getSectionSize();
-    }
-
     public int getAlignedConstantsSize() {
-        return ObjectLayout.singleton().alignUp(getConstantsSize());
+        return ObjectLayout.singleton().alignUp(dataSection.getSectionSize());
     }
 
     public void buildRuntimeMetadata(DebugContext debug, SnippetReflectionProvider snippetReflectionProvider) {
-        buildRuntimeMetadata(debug, snippetReflectionProvider, new MethodPointer(getFirstCompilation().getLeft(), false), Word.signed(getCodeAreaSize()));
+        buildRuntimeMetadata(debug, snippetReflectionProvider, MethodRefSupport.createMethodPointer(getFirstCompilation().getLeft(), false), Word.signed(getCodeAreaSize()));
     }
 
     static class HostedConstantAccess extends ConstantAccess {
@@ -454,11 +476,11 @@ public abstract class NativeImageCodeCache {
         RuntimeMetadataEncoder runtimeMetadataEncoder = ImageSingletons.lookup(ReflectionMetadataEncoderFactory.class).create(hUniverse.getSnippetReflection(), encoders, hMetaAccess);
         ReflectionHostedSupport reflectionSupport = ImageSingletons.lookup(ReflectionHostedSupport.class);
 
-        Map<Class<?>, Set<Class<?>>> innerClasses = reflectionSupport.getReflectionInnerClasses();
+        Map<ResolvedJavaType, Set<ResolvedJavaType>> innerClasses = reflectionSupport.getReflectionInnerClasses();
         Set<?> heapDynamicHubs = reflectionSupport.getHeapDynamicHubs();
         for (HostedType type : hUniverse.getTypes()) {
             if (type.getWrapped().isReachable() && heapDynamicHubs.contains(type.getHub())) {
-                Class<?>[] typeInnerClasses = innerClasses.getOrDefault(type.getJavaClass(), Collections.emptySet()).toArray(new Class<?>[0]);
+                ResolvedJavaType[] typeInnerClasses = innerClasses.getOrDefault(OriginalClassProvider.getOriginalType(type), Collections.emptySet()).toArray(new ResolvedJavaType[0]);
                 runtimeMetadataEncoder.addClassMetadata(type, typeInnerClasses);
             }
         }
@@ -531,7 +553,7 @@ public abstract class NativeImageCodeCache {
         configurationExecutables.forEach((_, classMethods) -> classMethods.forEach((analysisMethod, reflectMethod) -> {
             if (includedMethods.add(analysisMethod)) {
                 HostedMethod method = hUniverse.lookup(analysisMethod);
-                Object accessor = reflectionSupport.getAccessor(analysisMethod);
+                JavaConstant accessor = reflectionSupport.getAccessor(analysisMethod);
                 runtimeMetadataEncoder.addReflectionExecutableMetadata(method, reflectMethod, accessor);
             }
         }));
@@ -810,19 +832,18 @@ public abstract class NativeImageCodeCache {
         return true;
     }
 
-    /*
-     * Constants and code objects are all assigned offsets in the heap. Reference constants can
-     * refer to other heap objects. TODO: is it true that all code-->data references go via a
-     * Constant? It appears so, but I'm not sure. -srk
+    /**
+     * Apply patches to compiled code, e.g., for image-heap accesses, direct calls, or references to
+     * the data section. This can add relocations to the provided code buffer.
+     *
+     * @param codeBuffer code buffer to which relocations can be added
      */
-
-    public abstract void patchMethods(DebugContext debug, RelocatableBuffer relocs, ObjectFile objectFile);
+    public abstract void patchMethods(DebugContext debug, RelocatableBuffer codeBuffer, ObjectFile objectFile);
 
     public abstract void writeCode(RelocatableBuffer buffer);
 
     public void writeConstants(NativeImageHeapWriter writer, RelocatableBuffer buffer) {
-        ByteBuffer bb = buffer.getByteBuffer();
-        dataSection.buildDataSection(bb, (position, constant) -> {
+        dataSection.buildDataSection(buffer.getByteBuffer(), (position, constant) -> {
             if (constant instanceof TLABObjectHeaderConstant objectHeaderConstant) {
                 writeTLABObjectHeader(buffer, position, objectHeaderConstant);
             } else {
@@ -831,7 +852,7 @@ public abstract class NativeImageCodeCache {
         });
     }
 
-    private void writeTLABObjectHeader(RelocatableBuffer buffer, int position, TLABObjectHeaderConstant constant) {
+    protected final void writeTLABObjectHeader(RelocatableBuffer buffer, int position, TLABObjectHeaderConstant constant) {
         JavaConstant hub = constant.hub();
         long hubOffsetFromHeapBase = imageHeap.getConstantInfo(hub).getOffset();
         VMError.guarantee(hubOffsetFromHeapBase != 0, "hub must be non-null: %s", hub);
@@ -951,17 +972,22 @@ public abstract class NativeImageCodeCache {
         }
 
         @Override
+        protected FrameInfoEncoder.ValueRetentionPolicy getValueRetentionPolicy(ResolvedJavaMethod method, Infopoint infopoint, boolean isDeoptEntry) {
+            return FrameInfoRetention.getValueRetentionPolicy((HostedMethod) method, isDeoptEntry, infopoint.debugInfo.frame());
+        }
+
+        @Override
         protected boolean isDeoptEntry(ResolvedJavaMethod method, CompilationResult compilation, Infopoint infopoint) {
             return DeoptimizationUtils.isDeoptEntry((HostedMethod) method, compilation, infopoint);
         }
     }
 
     public interface RuntimeMetadataEncoder {
-        void addClassMetadata(HostedType type, Class<?>[] reflectionClasses);
+        void addClassMetadata(HostedType type, ResolvedJavaType[] reflectionClasses);
 
         void addReflectionFieldMetadata(HostedField sharedField, ConditionalRuntimeValue<Field> reflectField);
 
-        void addReflectionExecutableMetadata(HostedMethod sharedMethod, ConditionalRuntimeValue<Executable> reflectMethod, Object accessor);
+        void addReflectionExecutableMetadata(HostedMethod sharedMethod, ConditionalRuntimeValue<Executable> reflectMethod, JavaConstant accessor);
 
         void addHeapAccessibleObjectMetadata(WrappedElement hostedElement, AccessibleObject object, boolean registered);
 

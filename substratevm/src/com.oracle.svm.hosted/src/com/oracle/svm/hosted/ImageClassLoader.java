@@ -43,13 +43,14 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
+import com.oracle.svm.shared.option.HostedOptionValues;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.AnnotationAccess;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.graal.pointsto.PointsToAnalysis;
+import com.oracle.graal.pointsto.ExtensionPolicy;
 import com.oracle.graal.pointsto.flow.MethodFlowsGraph;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.shared.BuildPhaseProvider;
@@ -110,8 +111,8 @@ public final class ImageClassLoader {
     /**
      * Modules containing SVM runtime code rather than application code. Membership in this set is used
      * by {@link SVMHost#isCoreType(ResolvedJavaType)} to classify SVM runtime types. In an open type
-     * world, {@link PointsToAnalysis#isClosed(AnalysisType)} treats their type hierarchies as closed,
-     * {@link PointsToAnalysis#isClosed(ResolvedJavaField)} treats their fields as closed by default, and
+     * world, {@link ExtensionPolicy#isTypeClosed(AnalysisType)} treats their type hierarchies as closed,
+     * {@link ExtensionPolicy#isFieldClosed(ResolvedJavaField)} treats their fields as closed by default, and
      * {@link MethodFlowsGraph} excludes their methods from open-world saturation.
      * <p>
      * In layered builds, {@link ExtensionLayerImageFeature} requires these types and their subtypes to
@@ -527,7 +528,10 @@ public final class ImageClassLoader {
             modules.add(guestAccess.getModule(guestAccess.lookupType(SVMHost.class)));
         }
         ResolvedJavaModuleLayer guestModuleLayer = guestModuleLayer(guestAccess);
-        HostedModuleSupport.GUEST_MODULES.forEach(moduleName -> addCoreModule(modules, guestModuleLayer, moduleName));
+        HostedModuleSupport.STANDARD_GUEST_MODULES.forEach(moduleName -> addCoreModule(modules, guestModuleLayer, moduleName));
+        if (SubstrateOptions.EnableJVMCIGuest.getValue(HostedOptionValues.singleton().get())) {
+            HostedModuleSupport.JVMCI_GUEST_MODULES.forEach(moduleName -> addCoreModule(modules, guestModuleLayer, moduleName));
+        }
         if (SubstrateOptions.useLLVMBackend()) {
             String llvmBackendModule = "org.graalvm.nativeimage.llvm";
             modules.add(guestAccess.bootModuleLayer().findModule(llvmBackendModule)

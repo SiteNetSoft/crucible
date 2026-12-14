@@ -52,6 +52,7 @@ import java.util.OptionalInt;
 import javax.lang.model.type.TypeMirror;
 
 import com.oracle.truffle.dsl.processor.ProcessorContext;
+import com.oracle.truffle.dsl.processor.bytecode.model.OperationModel.OperationArgument;
 import com.oracle.truffle.dsl.processor.bytecode.model.OperationModel.OperationKind;
 import com.oracle.truffle.dsl.processor.bytecode.model.Signature.Operand;
 import com.oracle.truffle.dsl.processor.java.ElementUtils;
@@ -795,6 +796,13 @@ public final class InstructionModel implements PrettyPrintable {
         return resolveOperand(immediate).filter(Operand::isConstant).map(Operand::constant);
     }
 
+    public Optional<OperationArgument> resolveOperationArgument(InstructionImmediate immediate) {
+        if (operation == null) {
+            return Optional.empty();
+        }
+        return resolveConstantOperand(immediate).flatMap(operation::resolveOperationArgument);
+    }
+
     public InstructionImmediate findImmediate(ImmediateKind immediateKind, String immediateName) {
         for (InstructionImmediate immediate : immediates) {
             if (immediate.kind == immediateKind && immediate.name.equals(immediateName)) {
@@ -917,13 +925,11 @@ public final class InstructionModel implements PrettyPrintable {
             }
 
             /*
-             * When storeBciInFrame is disabled, $node may be used to identify the bytecode
-             * location, so if $node is bound we cannot use a node singleton. We can still use a
-             * node singleton when storeBciInFrame is true: we just bind the bytecode node to $node
-             * instead of the singleton. The bytecode node and the bytecode index is enough to
-             * identify the stack trace.
+             * Only CACHED_NODE mode needs $node to identify the current operation for implicit
+             * bytecode index lookup. Other modes use a frame-stored or explicitly passed index,
+             * so binding the bytecode node does not prevent using a singleton.
              */
-            if (!operation.parent.storeBciInFrame && specialization.isNodeReceiverBoundInAnyExpression()) {
+            if (operation.parent.bytecodeIndexMode == BytecodeDSLModel.BytecodeIndexMode.CACHED_NODE && specialization.isNodeReceiverBoundInAnyExpression()) {
                 return false;
             }
         }

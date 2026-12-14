@@ -30,9 +30,10 @@ import org.graalvm.nativeimage.CurrentIsolate;
 import org.graalvm.word.impl.ObjectAccess;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.graal.snippets.SubstrateTemplates;
-import com.oracle.svm.core.config.ObjectLayout;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.hub.DynamicHubIntrinsics;
 
 import jdk.graal.compiler.api.replacements.Snippet;
@@ -82,8 +83,8 @@ public final class CrucibleRecordTypeSnippets extends SubstrateTemplates impleme
         int typeId = DynamicHubIntrinsics.readHub(nonNullReceiver).getTypeID();
         ObjectLayout layout = ObjectLayout.singleton();
         if (BranchProbabilityNode.probability(BranchProbabilityNode.FAST_PATH_PROBABILITY, base + CrucibleProfileRuntime.TYPE_ROW_WIDTH <= ids.length &&
-                        ObjectAccess.readInt(ids, Word.signed(layout.getArrayElementOffset(JavaKind.Int, base)), CrucibleProfileRuntime.COUNTERS_LOCATION) == typeId)) {
-            Word offset = Word.signed(layout.getArrayElementOffset(JavaKind.Long, base));
+                        ObjectAccess.readInt(ids, Word.signed(ObjectLayoutCompilerSupport.getArrayElementOffset(layout, JavaKind.Int, base)), CrucibleProfileRuntime.COUNTERS_LOCATION) == typeId)) {
+            Word offset = Word.signed(ObjectLayoutCompilerSupport.getArrayElementOffset(layout, JavaKind.Long, base));
             ObjectAccess.writeLong(counts, offset, ObjectAccess.readLong(counts, offset, CrucibleProfileRuntime.COUNTERS_LOCATION) + 1, CrucibleProfileRuntime.COUNTERS_LOCATION);
         } else {
             callRecordType(CrucibleProfileRuntime.RECORD_TYPE, site, nonNullReceiver);

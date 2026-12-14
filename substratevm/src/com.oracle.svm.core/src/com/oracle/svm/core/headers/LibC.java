@@ -35,6 +35,7 @@ import org.graalvm.word.SignedWord;
 import org.graalvm.word.UnsignedWord;
 
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
 import com.oracle.svm.core.memory.NativeMemory;
 import com.oracle.svm.core.memory.NullableNativeMemory;
 import com.oracle.svm.guest.staging.core.memory.UntrackedNullableNativeMemory;
@@ -47,6 +48,11 @@ import jdk.graal.compiler.api.replacements.Fold;
 
 /** Platform-independent LibC support. */
 public class LibC {
+    /// Gets the current thread's native error number.
+    ///
+    /// A native operation and the read of its `errno` must be in the same uninterruptible region.
+    /// A safepoint or a Java-to-native transition between them can run code that overwrites `errno`.
+    /// Callers that need to allocate or throw must capture the error before leaving that region.
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static int errno() {
         return libc().errno();
@@ -128,7 +134,7 @@ public class LibC {
         return libc().strtoull(string, endPtr, base);
     }
 
-    @Fold
+    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
     public static boolean isSupported() {
         return ImageSingletons.contains(LibCSupport.class) || isInstalledInInitialLayer();
     }
@@ -141,7 +147,7 @@ public class LibC {
         return false;
     }
 
-    @Fold
+    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
     static LibCSupport libc() {
         return ImageSingletons.lookup(LibCSupport.class);
     }
