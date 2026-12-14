@@ -173,6 +173,10 @@ public final class CrucibleOptions {
     @Option(help = "In the runtime itself, which starts threads and takes locks as often as the program asks, a method entered more often than this is not cold.", type = OptionType.Expert)//
     public static final HostedOptionKey<Integer> CrucibleColdMaximumCallsInRuntime = new HostedOptionKey<>(3);
 
+    @Option(help = "Call the statically linked zlib directly from java.util.zip's Inflater, Deflater, CRC32 and Adler32 on the arrays' memory, instead of through JNI, " +
+                    "which enters and leaves the isolate and pins the arrays on every call; a stream read or written a byte at a time pays that per byte.", type = OptionType.User)//
+    public static final HostedOptionKey<Boolean> CrucibleDirectZlib = new HostedOptionKey<>(false);
+
     @Option(help = "Share of the recorded work below which a method entered only a few times counts as cold.", type = OptionType.Expert)//
     public static final HostedOptionKey<Double> CrucibleColdMaximumWorkShare = new HostedOptionKey<>(0.00001);
 
