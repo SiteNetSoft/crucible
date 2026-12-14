@@ -22,7 +22,11 @@ call stacks, runs the workload again, adds the stacks to the profile and builds 
 to ship. The arguments after `--` go to `native-image` as they are (`-jar app.jar` works too); in
 `--run`, `$APP` is the image to run, and the workload has to let it exit normally, which is when it
 writes what it recorded, so stop a service with SIGTERM. `--no-samples` stops after the counted
-profile, one run and two builds. Work files are in `.crucible-pgo/app/`.
+profile, one run and two builds. The stacks go into the profile whatever their number: on eighteen
+programs whose workloads ran 1 to 40 s and took 4 to 475 samples, the image built with them is 0.8%
+faster over all than the one from the counts alone, 2 to 3% on Rhino and JTS, and never more than 1.5%
+slower (2026-12-14; until then the script required 500 samples and left such programs on the counts).
+`--min-samples N` restores a threshold. Work files are in `.crucible-pgo/app/`.
 
 For a service, the workload is a small script that starts it, puts load on it and stops it:
 
