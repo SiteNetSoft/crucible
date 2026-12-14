@@ -289,6 +289,25 @@ instead, and the next complete collection comes at the growth factor. A program 
 faster; Checkstyle runs 8% faster and PMD 3%. The fourteen Renaissance benchmarks and the two services are
 level in time; reactors peaks in 13% more memory and Spring Boot in 10 MB more.
 `-XX:-SerialGCExpandOldForLive` turns the rule off.
+After a complete collection the growth rule waits until the program has run fifty times that collection's
+pause before it asks for another, which bounds what the rule can cost a program that promotes much to a
+fiftieth of its time. A short program promotes its garbage during that quiet period and keeps it: Apache
+POI's and PMD's old generation held 200 MB where Oracle's binaries, which collect completely 36 and 19
+times to our 5, keep 30 to 60. Since 2026-12-13 the rule goes through the quiet period once the old
+generation holds 64 MB more than the last complete collection kept (`-XX:SerialGCOldGarbageLimit=<MB>`,
+0 to wait out the period), and `-XX:SerialGCOldGrowthRunToPauseRatio=<n>` sets the fifty. With it POI
+peaks at 298 MB and not 418 in the same time, and PMD at 466 and not 530 for 2 to 5% of its time (Oracle's
+142 and 347 in 25% and 36% more time; on the 21 real programs rebuilt with the default, PMD 0.748 of
+Oracle's time and not 0.710, POI 0.825 and not 0.807, the 21 together 0.875 and not 0.871); the fourteen Renaissance benchmarks run as before with a profile and within 0.4% without,
+akka-uct in 848 MB and not 1,023 and reactors in 948 and not 1,167; Quarkus, Spring and PetClinic under load
+answer as many requests in the same memory, their old generations never holding that much garbage. What
+remains of the five programs' memory above Oracle's is the young generation, grown for throughput toward
+its 256 MB limit where Oracle's stays near 75 MB; a lower `-XX:SerialGCYoungLimit` buys that memory back at
+a price (same session, three rounds, eight processors, time and peak memory): at 192 MB Jackson and H2 run
+as fast or faster in 202 and not 267 MB and 393 and not 447, POI 5% slower in 256 and PMD 8% in 399; at 96 MB
+all five sit at about Oracle's memory, POI 170, Jackson 141, PMD 343, H2 345, and still run 9 to 15% faster
+than its binaries; Lucene never grows its young generation past 71 MB and does not move. On the fourteen
+Renaissance benchmarks 192 MB costs 1.1% over all, scrabble 16%, for 8% less memory, so the limit stays at 256.
 
 The collector scans the young generation on several threads (build with `-H:-ParallelYoungCollection` to keep it on one), and `-XX:ParallelYoungCollectionThreads=<n>` sets how many at run time, the thread that runs the collection included (the default is the processors the program may use, which in a container is its limit, up to 9; with one processor, collections stay serial).
 Programs that spend much of their time in young collections on several threads of their own gain the most: on eight processors, with a profile, akka-uct runs 15% faster than on one thread and peaks at 1.2 GB and not 1.9, scala-stm-bench7 and reactors 12% faster, and scrabble 7%.

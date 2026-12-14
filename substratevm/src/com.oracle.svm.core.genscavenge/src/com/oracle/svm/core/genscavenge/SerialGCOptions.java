@@ -84,6 +84,16 @@ public final class SerialGCOptions {
                     "Serial GC with collection policy 'Adaptive2' only.", type = OptionType.User)//
     public static final RuntimeOptionKey<Integer> SerialGCOldGrowthFactor = new RuntimeOptionKey<>(2, SerialGCOptions::validateSerialRuntimeOption);
 
+    @Option(help = "How many times the last complete collection's pause the program must run before the growth rule may ask for another, which bounds what " +
+                    "the rule costs a program that promotes much to 1/N of its time. A short program promotes its garbage during that quiet period and keeps it: " +
+                    "50 holds POI's and PMD's old generation at 200 MB where Oracle's binaries keep 30 to 60. Serial GC with collection policy 'Adaptive2' only.", type = OptionType.User)//
+    public static final RuntimeOptionKey<Integer> SerialGCOldGrowthRunToPauseRatio = new RuntimeOptionKey<>(50, SerialGCOptions::validateSerialRuntimeOption);
+
+    @Option(help = "Collect completely, quiet period or not, once the old generation holds this many MB more than the last complete collection kept, if the " +
+                    "growth factor is met too; 0 leaves the quiet period alone. At 64, POI peaks in 29% less memory and PMD in 12% less, the fourteen Renaissance " +
+                    "benchmarks and the services run as before. Serial GC with collection policy 'Adaptive2' only.", type = OptionType.User)//
+    public static final RuntimeOptionKey<Integer> SerialGCOldGarbageLimit = new RuntimeOptionKey<>(64, SerialGCOptions::validateSerialRuntimeOption);
+
     @Option(help = "Give the old generation the capacity its live data asks for, instead of collecting completely, when a young collection promoted beyond " +
                     "that capacity and the last complete collection kept more than three quarters of the old generation; a program whose live data grows then " +
                     "collects completely once instead of at every doubling. Serial GC with collection policy 'Adaptive2' only.", type = OptionType.User)//

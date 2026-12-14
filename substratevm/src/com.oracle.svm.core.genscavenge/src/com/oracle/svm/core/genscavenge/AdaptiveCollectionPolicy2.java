@@ -83,11 +83,6 @@ class AdaptiveCollectionPolicy2 extends AdaptiveCollectionPolicy2Base {
     private long lastCompleteCollectionEndNanos = 0;
     private long lastCompleteCollectionPauseNanos = 0;
     /**
-     * Time run since the last complete collection, as a multiple of its pause, before the growth
-     * rule may ask for another: bounds what the rule costs a program that promotes much to 2%.
-     */
-    private static final long OLD_GROWTH_RUN_TO_PAUSE_RATIO = 50;
-    /**
      * The least the old generation holds before the growth rule asks for a complete collection:
      * starts at {@link #OLD_GROWTH_MIN_BYTES} and is raised when a collection the rule asked for
      * found the old generation mostly live, since the growth was then not garbage.
@@ -253,8 +248,9 @@ class AdaptiveCollectionPolicy2 extends AdaptiveCollectionPolicy2Base {
      * old generation reaches its capacity, and -Xms sets that capacity to nearly the whole heap at
      * the start: a service under load then grows to its maximum heap before it collects completely.
      * A program that promotes much would meet the growth soon after every complete collection, so
-     * the rule waits until the program has run {@link #OLD_GROWTH_RUN_TO_PAUSE_RATIO} times the
-     * last complete collection's pause. A program whose old generation grows with live objects, as a
+     * the rule waits until the program has run {@link SerialGCOptions#SerialGCOldGrowthRunToPauseRatio}
+     * times the last complete collection's pause, unless {@link SerialGCOptions#SerialGCOldGarbageLimit}
+     * says the growth is large enough to reclaim now. A program whose old generation grows with live objects, as a
      * benchmark iteration that builds a structure after the harness's System.gc(), would still meet
      * the growth; a collection the rule asked for that reclaims less than half raises
      * {@link #oldGrowthFloor}, so the rule asks later and later and then not at all.
@@ -265,14 +261,26 @@ class AdaptiveCollectionPolicy2 extends AdaptiveCollectionPolicy2Base {
         if (factor <= 0) {
             return false;
         }
-        /* After capacity was given instead of a complete collection, the doubling alone asks for the next one, however soon. */
-        if (!expandedSinceLastCompleteCollection && System.nanoTime() - lastCompleteCollectionEndNanos < OLD_GROWTH_RUN_TO_PAUSE_RATIO * lastCompleteCollectionPauseNanos) {
-            return false;
-        }
         UnsignedWord oldUsed = HeapImpl.getHeapImpl().getOldGeneration().getChunkBytes();
         UnsignedWord limit = UnsignedUtils.max(oldLiveAfterLastCompleteCollection.multiply(factor), oldGrowthFloor);
-        oldGrowthCollectionRequested = oldUsed.aboveOrEqual(limit);
-        return oldGrowthCollectionRequested;
+        if (oldUsed.belowThan(limit)) {
+            return false;
+        }
+        /*
+         * The quiet period after a complete collection, as a multiple of its pause, bounds what the
+         * rule costs a program that promotes much; after capacity was given instead of a complete
+         * collection, the doubling alone asks for the next one, however soon. A garbage limit lets
+         * the rule through the quiet period once the growth beyond the live data is that large.
+         */
+        long ratio = SerialGCOptions.SerialGCOldGrowthRunToPauseRatio.getValue();
+        if (!expandedSinceLastCompleteCollection && System.nanoTime() - lastCompleteCollectionEndNanos < ratio * lastCompleteCollectionPauseNanos) {
+            int garbageLimitMB = SerialGCOptions.SerialGCOldGarbageLimit.getValue();
+            if (garbageLimitMB <= 0 || oldUsed.subtract(oldLiveAfterLastCompleteCollection).belowThan(Word.unsigned(garbageLimitMB).multiply(1024 * 1024))) {
+                return false;
+            }
+        }
+        oldGrowthCollectionRequested = true;
+        return true;
     }
 
     /** The threshold {@link SerialGCOptions#SerialGCTenuringThreshold} asks for, else the policy's own. */
