@@ -230,7 +230,13 @@ public final class CrucibleProfileRuntime {
         CrucibleProfileRuntime runtime = singleton();
         long[] c = runtime.counters;
         if (slot >= 0 && slot < c.length) {
-            if (c[slot] == 0) {
+            /*
+             * A method's entry slot is shared with the copies of it inlined elsewhere, whose inline
+             * counters do not come through here, so when the order is being recorded the slot's
+             * own stamp decides, not the count: a method that first ran inlined would otherwise
+             * never get a position (of 17,200 methods a Quarkus recording saw run, 7,200 had one).
+             */
+            if (c[slot] == 0 || CrucibleOptions.CrucibleRecordStartupOrder.getValue()) {
                 runtime.noteFirstCall(slot);
             }
             c[slot]++;

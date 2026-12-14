@@ -223,6 +223,11 @@ public final class CrucibleProfilesLookup implements PGOProfilesLookup {
         return order == null ? 0 : order;
     }
 
+    /** Whether the profile recorded the order methods were first entered in. */
+    public boolean hasStartupOrder() {
+        return firstCallOrder != null && !firstCallOrder.isEmpty();
+    }
+
     /** Whether the profile saw enough of this method for the inliner to treat it as a hot caller. */
     public boolean isHotCaller(HostedMethod method, double ratio) {
         double share = selfTimeShare(method);
