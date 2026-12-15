@@ -104,8 +104,10 @@ public final class CrucibleOptions {
             trackPositionsForLibraryProfile(values);
         }
         String option = "-H:" + SubstrateOptions.Optimize.getName();
+        /* Since 25.6 the driver passes its own default when no level was given; that is not a choice. */
+        String driverDefault = option + "@driver=";
         for (String argument : arguments) {
-            if (argument.startsWith(option + "=") || argument.startsWith(option + "@")) {
+            if ((argument.startsWith(option + "=") || argument.startsWith(option + "@")) && !argument.startsWith(driverDefault)) {
                 return;
             }
         }
