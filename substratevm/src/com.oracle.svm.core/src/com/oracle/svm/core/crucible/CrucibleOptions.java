@@ -33,6 +33,7 @@ import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.shared.option.HostedOptionKey;
 
 import jdk.graal.compiler.core.common.GraalOptions;
+import jdk.graal.compiler.duplication.phases.DeDuplicationPhase;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionType;
@@ -102,6 +103,15 @@ public final class CrucibleOptions {
     public static void raiseLevel(EconomicMap<OptionKey<?>, Object> values, List<String> arguments) {
         if (!(values.get(CrucibleProfile) instanceof String profile) || profile.isEmpty()) {
             trackPositionsForLibraryProfile(values);
+        }
+        /*
+         * Off unless asked for: upstream's de-duplication (new in 25.5) runs a canonicalization that
+         * crashes on a phi with no value for one of its merge's ends, which the phase itself expects
+         * and skips (Commons Compress without a profile, TarArchiveOutputStream.stripTo7Bits, with the
+         * library's branch probabilities). It is a code-size optimization; -H:+OptDeDuplication turns it on.
+         */
+        if (!values.containsKey(DeDuplicationPhase.Options.OptDeDuplication)) {
+            DeDuplicationPhase.Options.OptDeDuplication.update(values, false);
         }
         String option = "-H:" + SubstrateOptions.Optimize.getName();
         /* Since 25.6 the driver passes its own default when no level was given; that is not a choice. */
