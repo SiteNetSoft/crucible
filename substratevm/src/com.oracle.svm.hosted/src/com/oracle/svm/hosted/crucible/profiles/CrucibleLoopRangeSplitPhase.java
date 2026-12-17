@@ -237,6 +237,8 @@ public final class CrucibleLoopRangeSplitPhase extends BasePhase<CoreProviders> 
         List<Bound> upper = hoisted(loop, range.upper);
         IfNode originalLimitTest = counted.getLimitTest();
         ValueNode originalLimit = counted.getLimit();
+        /* Under an unsigned test a negative limit would be a very large one. */
+        long floor = counted.isUnsignedCheck() ? 0 : Integer.MIN_VALUE;
 
         PreMainPostResult split = LoopTransformations.insertPrePostLoops(loop);
 
@@ -247,12 +249,12 @@ public final class CrucibleLoopRangeSplitPhase extends BasePhase<CoreProviders> 
         if (!lower.isEmpty()) {
             CompareNode firstLoopTest = (CompareNode) loop.counted().getLimitTest().condition();
             ValueNode firstLoopLimit = loop.counted().getLimit();
-            firstLoopTest.replaceFirstInput(firstLoopLimit, graph.addOrUniqueWithInputs(limit(lower, true, originalLimit)));
+            firstLoopTest.replaceFirstInput(firstLoopLimit, graph.addOrUniqueWithInputs(limit(lower, true, originalLimit, floor)));
         }
         if (!range.upper.isEmpty()) {
             IfNode middleLimitTest = split.getMainLoopFragment().getDuplicatedNode(originalLimitTest);
             CompareNode middleTest = (CompareNode) middleLimitTest.condition();
-            middleTest.replaceFirstInput(originalLimit, graph.addOrUniqueWithInputs(limit(upper, false, originalLimit)));
+            middleTest.replaceFirstInput(originalLimit, graph.addOrUniqueWithInputs(limit(upper, false, originalLimit, floor)));
         }
         for (FoldableCheck foldable : checks) {
             IfNode middleCheck = split.getMainLoopFragment().getDuplicatedNode(foldable.check());
@@ -285,10 +287,11 @@ public final class CrucibleLoopRangeSplitPhase extends BasePhase<CoreProviders> 
      * <p>
      * Worked out in 64 bits, where a length plus a small constant cannot wrap, then brought back
      * into 32. Nothing is lost at the top, the result being no larger than the original limit.
-     * At the bottom a value below the smallest int becomes the smallest int, and a counter is
-     * below neither, so the loop it limits does not run in either case.
+     * At the bottom a value below {@code floor} becomes {@code floor}: the smallest int, or 0
+     * under an unsigned test, whose counter does not go below 0. A counter is below neither, so
+     * the loop it limits does not run in either case.
      */
-    private static ValueNode limit(List<Bound> bounds, boolean largest, ValueNode originalLimit) {
+    private static ValueNode limit(List<Bound> bounds, boolean largest, ValueNode originalLimit, long floor) {
         ValueNode chosen = null;
         for (Bound bound : bounds) {
             ValueNode value = ConstantNode.forLong(bound.offset());
@@ -298,7 +301,11 @@ public final class CrucibleLoopRangeSplitPhase extends BasePhase<CoreProviders> 
             chosen = chosen == null ? value : largest ? larger(chosen, value) : smaller(chosen, value);
         }
         ValueNode capped = smaller(chosen, SignExtendNode.create(originalLimit, 64, NodeView.DEFAULT));
-        return NarrowNode.create(larger(capped, ConstantNode.forLong(Integer.MIN_VALUE)), 32, NodeView.DEFAULT);
+        return NarrowNode.create(larger(capped, ConstantNode.forLong(floor)), 32, NodeView.DEFAULT);
+    }
+
+    private static boolean isNonNegative(ValueNode value) {
+        return value.stamp(NodeView.DEFAULT) instanceof IntegerStamp stamp && stamp.lowerBound() >= 0;
     }
 
     private static ValueNode smaller(ValueNode a, ValueNode b) {
@@ -337,7 +344,20 @@ public final class CrucibleLoopRangeSplitPhase extends BasePhase<CoreProviders> 
         if (!iv.isConstantStride() || iv.constantStride() != 1 || counted.getDirection() != InductionVariable.Direction.Up) {
             return reject("stride is not +1");
         }
-        if (counted.isInverted() || counted.isLimitIncluded() || counted.isUnsignedCheck() || !(counted.getLimitTest().condition() instanceof IntegerLessThanNode)) {
+        if (counted.isUnsignedCheck()) {
+            /*
+             * Since 25.6 a counter's stamp knows it does not go below its start, and the
+             * canonicalizer then turns i < n unsigned whenever n cannot be negative either. With
+             * both non-negative the two tests are the same, and the limits this phase writes are
+             * kept non-negative too.
+             */
+            if (!isNonNegative(iv.initNode()) || !isNonNegative(counted.getLimit())) {
+                return reject("unsigned limit test on values that may be negative");
+            }
+            if (counted.isInverted() || counted.isLimitIncluded() || !(counted.getLimitTest().condition() instanceof IntegerBelowNode)) {
+                return reject("limit test is not a plain unsigned <");
+            }
+        } else if (counted.isInverted() || counted.isLimitIncluded() || !(counted.getLimitTest().condition() instanceof IntegerLessThanNode)) {
             return reject("limit test is not a plain signed <");
         }
         if (!(iv.valueNode().stamp(NodeView.DEFAULT) instanceof IntegerStamp stamp) || stamp.getBits() != 32) {
