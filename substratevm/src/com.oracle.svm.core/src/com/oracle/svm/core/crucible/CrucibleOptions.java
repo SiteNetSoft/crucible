@@ -33,7 +33,9 @@ import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.shared.option.HostedOptionKey;
 
 import jdk.graal.compiler.core.common.GraalOptions;
+import jdk.graal.compiler.core.phases.MidTier;
 import jdk.graal.compiler.duplication.phases.DeDuplicationPhase;
+import jdk.graal.compiler.loop.phases.SimulationBasedLoopPeeling;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionType;
@@ -104,6 +106,7 @@ public final class CrucibleOptions {
         if (!(values.get(CrucibleProfile) instanceof String profile) || profile.isEmpty()) {
             trackPositionsForLibraryProfile(values);
         }
+        leaveOutNewLoopTransformations(values);
         /*
          * Off unless asked for: upstream's de-duplication (new in 25.5) runs a canonicalization that
          * crashes on a phi with no value for one of its merge's ends, which the phase itself expects
@@ -122,6 +125,22 @@ public final class CrucibleOptions {
             }
         }
         SubstrateOptions.Optimize.update(values, SubstrateOptions.OptimizationLevel.O3.getOptionSwitch());
+    }
+
+    /**
+     * Leaves out two loop transformations new to native images in 25.6: loop peeling by simulation
+     * and strip mining. Without a profile they made the fourteen Renaissance benchmarks 2.4% slower
+     * than with both off (scala-kmeans and scala-doku 6%, five others 3-4%, none more than 1%
+     * faster); with one, 1.6% in two sessions (scrabble 11%, akka-uct and fj-kmeans 5%, reactors
+     * 4% faster with them), ArrayBench 12%, the Quarkus quickstart 2% and PetClinic's front page
+     * 6%. Images are about 3% larger without them. Each option given is left as given.
+     */
+    private static void leaveOutNewLoopTransformations(EconomicMap<OptionKey<?>, Object> values) {
+        for (OptionKey<Boolean> key : List.of(SimulationBasedLoopPeeling.Options.SimulationBasedLoopPeeling, MidTier.Options.StripMineCountedLoops, MidTier.Options.StripMineNonCountedLoops)) {
+            if (!values.containsKey(key)) {
+                key.update(values, false);
+            }
+        }
     }
 
     /**
