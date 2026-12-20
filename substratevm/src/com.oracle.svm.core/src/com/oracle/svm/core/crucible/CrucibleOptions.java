@@ -325,6 +325,14 @@ public final class CrucibleOptions {
                     "on an array, and until that is moved out of the loop the array's length cannot be read ahead of it.", type = OptionType.Expert)//
     public static final HostedOptionKey<Boolean> CrucibleLoopRangeSplitUnswitchFirst = new HostedOptionKey<>(false);
 
+    @Option(help = "How loops are chosen for peeling: \"classic\" is the policy native images had before 25.6, \"union\" peels besides what peeling by " +
+                    "simulation, new in 25.6, would, and \"profiled\" takes the simulation's choices only for loops the profile has seen at least " +
+                    "CruciblePeelingMinFrequency times per call of their method.", type = OptionType.Expert)//
+    public static final HostedOptionKey<String> CruciblePeeling = new HostedOptionKey<>("classic");
+
+    @Option(help = "With -H:CruciblePeeling=profiled, how often the profile must have seen a loop, per call of its method, for the simulation to peel it.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Double> CruciblePeelingMinFrequency = new HostedOptionKey<>(4.0);
+
     @Option(help = "Split the range of loops that can also be left some other way than by running out, by an exception for one.", type = OptionType.Expert)//
     public static final HostedOptionKey<Boolean> CrucibleLoopRangeSplitManyExits = new HostedOptionKey<>(true);
 

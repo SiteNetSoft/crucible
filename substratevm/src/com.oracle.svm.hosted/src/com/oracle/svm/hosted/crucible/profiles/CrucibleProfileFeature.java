@@ -57,7 +57,9 @@ import com.oracle.svm.hosted.pgo.profiles.PGOProfilesLookup;
 import com.oracle.svm.hosted.phases.priorityinline.SubstratePriorityInliningPhase;
 
 import jdk.graal.compiler.duplication.phases.simulation.DuplicationPhase;
+import jdk.graal.compiler.loop.phases.LoopPeelingPhase;
 import jdk.graal.compiler.loop.phases.LoopUnswitchingPhase;
+import jdk.graal.compiler.loop.phases.SimulationBasedLoopPeeling;
 import jdk.graal.compiler.phases.common.IterativeConditionalEliminationPhase;
 import jdk.graal.compiler.nodes.loop.DefaultLoopPolicies;
 import jdk.graal.compiler.options.OptionKey;
@@ -297,6 +299,19 @@ public final class CrucibleProfileFeature implements InternalFeature {
                 elimination.add(new CrucibleLoopRangeSplitPhase(true));
             }
         }
+        String peeling = CrucibleOptions.CruciblePeeling.getValue();
+        if (!"classic".equals(peeling)) {
+            if (!"union".equals(peeling) && !"profiled".equals(peeling)) {
+                throw new IllegalArgumentException("-H:CruciblePeeling must be classic, union or profiled, not " + peeling);
+            }
+            /* The gate in CrucibleOptions left the tier with the old policy; this adds the simulation's choices on top of it. */
+            var loopPeeling = suites.getHighTier().findPhase(LoopPeelingPhase.class);
+            if (loopPeeling != null) {
+                var policies = new CruciblePeelingPolicies(SimulationBasedLoopPeeling.getHighTierPeelingFactors(HostedOptionValues.singleton().get()), "profiled".equals(peeling),
+                                CrucibleOptions.CruciblePeelingMinFrequency.getValue());
+                loopPeeling.set(new LoopPeelingPhase(policies, CanonicalizerPhase.create()));
+            }
+        }
         hostedSuites.add(suites);
     }
 
@@ -336,6 +351,10 @@ public final class CrucibleProfileFeature implements InternalFeature {
             }
             System.out.println("Crucible: loop range split considered " + CrucibleLoopRangeSplitPhase.LOOPS_CONSIDERED.get() + " hot counted loops, split " +
                             CrucibleLoopRangeSplitPhase.LOOPS_SPLIT.get() + ", folded " + CrucibleLoopRangeSplitPhase.CHECKS_FOLDED.get() + " checks.");
+            if (!"classic".equals(CrucibleOptions.CruciblePeeling.getValue())) {
+                System.out.println("Crucible: loop peeling: " + CruciblePeelingPolicies.CLASSIC.get() + " loops on the old policy, " + CruciblePeelingPolicies.SIMULATION.get() +
+                                " more by simulation, " + CruciblePeelingPolicies.HELD_BACK.get() + " held back by the profile.");
+            }
             if (CrucibleOptions.CrucibleProfileDiagnostics.getValue()) {
                 System.out.println("Crucible: hot counted loops passed over: " + new java.util.TreeMap<>(CrucibleLoopRangeSplitPhase.REJECTED));
                 CrucibleLoopRangeSplitPhase.SPLITS.forEach(split -> System.out.println("Crucible: split " + split));
