@@ -51,22 +51,46 @@ public final class CruciblePeelingPolicies extends DefaultLoopPolicies {
     public static final AtomicLong HELD_BACK = new AtomicLong();
 
     private final LoopPeelingFactors factors;
+    private final boolean simulate;
     private final boolean profiledOnly;
     private final double minimumFrequency;
+    private final String trace;
+    private final String[] skip;
 
-    public CruciblePeelingPolicies(LoopPeelingFactors factors, boolean profiledOnly, double minimumFrequency) {
+    /**
+     * @param simulate whether the simulation's choices count besides the old policy's
+     * @param trace print every loop the two policies disagree on in a method whose name contains
+     *            this, "*" for all, "" for none
+     * @param skip method name substrings whose loops are not peeled at all
+     */
+    public CruciblePeelingPolicies(LoopPeelingFactors factors, boolean simulate, boolean profiledOnly, double minimumFrequency, String trace, String[] skip) {
         this.factors = factors;
+        this.simulate = simulate;
         this.profiledOnly = profiledOnly;
         this.minimumFrequency = minimumFrequency;
+        this.trace = trace;
+        this.skip = skip;
     }
 
     @Override
     public boolean shouldPeel(Loop loop, ControlFlowGraph cfg, CoreProviders providers, int peelingIteration) {
-        if (super.shouldPeel(loop, cfg, providers, peelingIteration)) {
+        String method = skip.length > 0 || !trace.isEmpty() ? loop.loopBegin().graph().method().format("%H.%n") : null;
+        for (String name : skip) {
+            if (method.contains(name)) {
+                return false;
+            }
+        }
+        boolean classic = super.shouldPeel(loop, cfg, providers, peelingIteration);
+        boolean simulation = SimulationBasedLoopPeeling.shouldPeel(factors, loop, cfg, providers, peelingIteration);
+        if (classic != simulation && ("*".equals(trace) || !trace.isEmpty() && method.contains(trace))) {
+            System.out.printf("Crucible: peeling %s loop@%d old=%s sim=%s counted=%s size=%d freq=%.1f iteration=%d%n", method, loop.loopBegin().getId(), classic ? "yes" : "no",
+                            simulation ? "yes" : "no", loop.detectCounted() ? "yes" : "no", loop.size(), loop.getCFGLoop().getHeader().getRelativeFrequency(), peelingIteration);
+        }
+        if (classic) {
             CLASSIC.incrementAndGet();
             return true;
         }
-        if (!SimulationBasedLoopPeeling.shouldPeel(factors, loop, cfg, providers, peelingIteration)) {
+        if (!simulate || !simulation) {
             return false;
         }
         if (profiledOnly && (!ProfileSource.isTrusted(loop.localFrequencySource()) || loop.getCFGLoop().getHeader().getRelativeFrequency() < minimumFrequency)) {

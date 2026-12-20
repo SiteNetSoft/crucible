@@ -333,6 +333,12 @@ public final class CrucibleOptions {
     @Option(help = "With -H:CruciblePeeling=profiled, how often the profile must have seen a loop, per call of its method, for the simulation to peel it.", type = OptionType.Expert)//
     public static final HostedOptionKey<Double> CruciblePeelingMinFrequency = new HostedOptionKey<>(4.0);
 
+    @Option(help = "Report every loop the old peeling policy and peeling by simulation disagree on, in methods whose name contains this substring; * for all.", type = OptionType.Debug)//
+    public static final HostedOptionKey<String> CruciblePeelingTrace = new HostedOptionKey<>("");
+
+    @Option(help = "Comma-separated method name substrings whose loops are not peeled at all, to find the loop whose peeling costs.", type = OptionType.Debug)//
+    public static final HostedOptionKey<String> CruciblePeelingSkip = new HostedOptionKey<>("");
+
     @Option(help = "Split the range of loops that can also be left some other way than by running out, by an exception for one.", type = OptionType.Expert)//
     public static final HostedOptionKey<Boolean> CrucibleLoopRangeSplitManyExits = new HostedOptionKey<>(true);
 

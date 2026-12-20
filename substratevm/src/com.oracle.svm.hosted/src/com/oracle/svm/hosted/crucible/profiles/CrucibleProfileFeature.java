@@ -300,15 +300,17 @@ public final class CrucibleProfileFeature implements InternalFeature {
             }
         }
         String peeling = CrucibleOptions.CruciblePeeling.getValue();
-        if (!"classic".equals(peeling)) {
-            if (!"union".equals(peeling) && !"profiled".equals(peeling)) {
-                throw new IllegalArgumentException("-H:CruciblePeeling must be classic, union or profiled, not " + peeling);
-            }
+        if (!"classic".equals(peeling) && !"union".equals(peeling) && !"profiled".equals(peeling)) {
+            throw new IllegalArgumentException("-H:CruciblePeeling must be classic, union or profiled, not " + peeling);
+        }
+        String peelingTrace = CrucibleOptions.CruciblePeelingTrace.getValue();
+        String[] peelingSkip = CrucibleOptions.CruciblePeelingSkip.getValue().isEmpty() ? new String[0] : CrucibleOptions.CruciblePeelingSkip.getValue().split(",");
+        if (!"classic".equals(peeling) || !peelingTrace.isEmpty() || peelingSkip.length > 0) {
             /* The gate in CrucibleOptions left the tier with the old policy; this adds the simulation's choices on top of it. */
             var loopPeeling = suites.getHighTier().findPhase(LoopPeelingPhase.class);
             if (loopPeeling != null) {
-                var policies = new CruciblePeelingPolicies(SimulationBasedLoopPeeling.getHighTierPeelingFactors(HostedOptionValues.singleton().get()), "profiled".equals(peeling),
-                                CrucibleOptions.CruciblePeelingMinFrequency.getValue());
+                var policies = new CruciblePeelingPolicies(SimulationBasedLoopPeeling.getHighTierPeelingFactors(HostedOptionValues.singleton().get()), !"classic".equals(peeling),
+                                "profiled".equals(peeling), CrucibleOptions.CruciblePeelingMinFrequency.getValue(), peelingTrace, peelingSkip);
                 loopPeeling.set(new LoopPeelingPhase(policies, CanonicalizerPhase.create()));
             }
         }
