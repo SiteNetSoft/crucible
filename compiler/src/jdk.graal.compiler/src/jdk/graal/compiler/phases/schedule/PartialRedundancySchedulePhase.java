@@ -114,6 +114,9 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
         public static final OptionKey<Integer> DominatorUsageTreeMaxDepth = new OptionKey<>(16);
         @Option(help = "")
         public static final OptionKey<Integer> MaxSplitsPerNode = new OptionKey<>(32);
+        @Option(help = "Split a shared expression into the children of every block that carries the register allocator's fast-path hint, " +
+                       "whatever the frequencies say, and past MaxSplitsPerNode.", type = OptionType.Debug)
+        public static final OptionKey<Boolean> FastPathSplitting = new OptionKey<>(true);
         // @formatter:on
     }
 
@@ -157,6 +160,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
         final boolean pruneLargeDominatorUsageTrees;
         final int dominatorUsageTreeMaxDepth;
         final int maxSplitsPerNode;
+        final boolean fastPathSplitting;
 
         BlockMap<BitSet> cachedReachableBlocksMap;
 
@@ -169,6 +173,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
             this.pruneLargeDominatorUsageTrees = Options.PruneLargeDominatorUsageTrees.getValue(options);
             this.dominatorUsageTreeMaxDepth = Options.DominatorUsageTreeMaxDepth.getValue(options);
             this.maxSplitsPerNode = Options.MaxSplitsPerNode.getValue(options);
+            this.fastPathSplitting = Options.FastPathSplitting.getValue(options);
         }
 
         @Override
@@ -208,7 +213,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
 
             public double optimize() {
                 double myFrequency = block.getRelativeFrequency();
-                boolean preferSplitting = block.isFastPathBlock();
+                boolean preferSplitting = fastPathSplitting && block.isFastPathBlock();
                 if (this.usages.size() == 0) {
                     // This block does not have usages => check if we should split or accumulate.
                     double childSum = 0;
@@ -719,7 +724,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
                 // 1. avoid splitting if the number of splits exceeds MaxSplitsPerNode
                 ArrayList<UsageNode> splits = collectSplits(usageNode);
                 // Honor fast-path splitting hints even when a handler has many dispatch tails.
-                if (!usageNode.isThreadedSwitchBlock() && !usageNode.block.isFastPathBlock() && splits.size() > maxSplitsPerNode) {
+                if (!usageNode.isThreadedSwitchBlock() && !(fastPathSplitting && usageNode.block.isFastPathBlock()) && splits.size() > maxSplitsPerNode) {
                     super.calcLatestBlock(earliestBlock, strategy, currentNode, currentNodeMap, constrainingLocation, watchListMap, latestBlockToNodesMap, visited, immutableGraph,
                                     moveInputsIntoDominator);
                     return;
