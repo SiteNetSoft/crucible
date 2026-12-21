@@ -117,9 +117,13 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
         @Option(help = "Split a shared expression into the children of every block that carries the register allocator's fast-path hint, " +
                        "whatever the frequencies say, and past MaxSplitsPerNode.", type = OptionType.Debug)
         public static final OptionKey<Boolean> FastPathSplitting = new OptionKey<>(true);
-        @Option(help = "In a block with the fast-path hint, split a shared expression into the children when the win is at least this fraction " +
-                       "of the block's frequency, instead of always. A negative value splits always.", type = OptionType.Debug)
-        public static final OptionKey<Double> FastPathSplitWinFraction = new OptionKey<>(-1D);
+        @Option(help = "In a block with the fast-path hint, split a shared expression into the children whatever the frequencies say.", type = OptionType.Debug)
+        public static final OptionKey<Boolean> FastPathForcedSplitting = new OptionKey<>(true);
+        @Option(help = "Without the forced split, a block with the fast-path hint splits a shared expression into the children when the win is " +
+                       "more than this fraction of the block's frequency; may be negative, to split at a loss.", type = OptionType.Debug)
+        public static final OptionKey<Double> FastPathSplitWinFraction = new OptionKey<>(0D);
+        @Option(help = "In a block with the fast-path hint, split past MaxSplitsPerNode.", type = OptionType.Debug)
+        public static final OptionKey<Boolean> FastPathSplitCapLifted = new OptionKey<>(true);
         // @formatter:on
     }
 
@@ -165,6 +169,8 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
         final int maxSplitsPerNode;
         final boolean fastPathSplitting;
         final double fastPathSplitWinFraction;
+        final boolean fastPathForcedSplitting;
+        final boolean fastPathSplitCapLifted;
 
         BlockMap<BitSet> cachedReachableBlocksMap;
 
@@ -179,6 +185,8 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
             this.maxSplitsPerNode = Options.MaxSplitsPerNode.getValue(options);
             this.fastPathSplitting = Options.FastPathSplitting.getValue(options);
             this.fastPathSplitWinFraction = Options.FastPathSplitWinFraction.getValue(options);
+            this.fastPathForcedSplitting = Options.FastPathForcedSplitting.getValue(options);
+            this.fastPathSplitCapLifted = Options.FastPathSplitCapLifted.getValue(options);
         }
 
         @Override
@@ -219,7 +227,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
             public double optimize() {
                 double myFrequency = block.getRelativeFrequency();
                 boolean fastPath = fastPathSplitting && block.isFastPathBlock();
-                boolean preferSplitting = fastPath && fastPathSplitWinFraction < 0;
+                boolean preferSplitting = fastPath && fastPathForcedSplitting;
                 double minWinFraction = fastPath && !preferSplitting ? fastPathSplitWinFraction : MIN_WIN_FRACTION;
                 if (this.usages.size() == 0) {
                     // This block does not have usages => check if we should split or accumulate.
@@ -731,7 +739,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
                 // 1. avoid splitting if the number of splits exceeds MaxSplitsPerNode
                 ArrayList<UsageNode> splits = collectSplits(usageNode);
                 // Honor fast-path splitting hints even when a handler has many dispatch tails.
-                if (!usageNode.isThreadedSwitchBlock() && !(fastPathSplitting && usageNode.block.isFastPathBlock()) && splits.size() > maxSplitsPerNode) {
+                if (!usageNode.isThreadedSwitchBlock() && !(fastPathSplitting && fastPathSplitCapLifted && usageNode.block.isFastPathBlock()) && splits.size() > maxSplitsPerNode) {
                     super.calcLatestBlock(earliestBlock, strategy, currentNode, currentNodeMap, constrainingLocation, watchListMap, latestBlockToNodesMap, visited, immutableGraph,
                                     moveInputsIntoDominator);
                     return;
