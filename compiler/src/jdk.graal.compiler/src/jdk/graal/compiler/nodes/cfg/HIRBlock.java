@@ -83,6 +83,7 @@ public abstract class HIRBlock extends BasicBlock<HIRBlock> {
 
     private boolean canUseBlockAsSpillTarget = true;
     private boolean fastPathBlock;
+    private boolean frequentBlock;
 
     HIRBlock(AbstractBeginNode node, ControlFlowGraph cfg) {
         super(cfg);
@@ -104,6 +105,7 @@ public abstract class HIRBlock extends BasicBlock<HIRBlock> {
         super.resetDominators();
         postdominator = INVALID_BLOCK_ID;
         fastPathBlock = false;
+        frequentBlock = false;
     }
 
     public AbstractBeginNode getBeginNode() {
@@ -141,6 +143,19 @@ public abstract class HIRBlock extends BasicBlock<HIRBlock> {
 
     public void markFastPathBlock() {
         fastPathBlock = true;
+    }
+
+    /**
+     * Whether this block runs at least {@link ControlFlowGraph.CFGOptions#FrequentBlockFraction}
+     * times as often as the compilation's most frequent block. The scheduler copies a shared
+     * expression out of such a block onto its rare paths more readily.
+     */
+    public boolean isFrequentBlock() {
+        return frequentBlock;
+    }
+
+    public void markFrequentBlock() {
+        frequentBlock = true;
     }
 
     @Override

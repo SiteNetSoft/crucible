@@ -114,6 +114,10 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
         public static final OptionKey<Integer> DominatorUsageTreeMaxDepth = new OptionKey<>(16);
         @Option(help = "")
         public static final OptionKey<Integer> MaxSplitsPerNode = new OptionKey<>(32);
+        @Option(help = "In a frequent block (ControlFlowGraph.CFGOptions.FrequentBlockFraction) copy a shared expression into the children even when " +
+                       "that costs up to this fraction of the block's frequency, provided at most one child is hot and none leaves the block's loop: " +
+                       "the copies then land on rare paths and the value is no longer live across them, which spares its spill. 0 asks the usual win.", type = OptionType.Expert)
+        public static final OptionKey<Double> FrequentBlockSplitLoss = new OptionKey<>(0.5D);
         // @formatter:on
     }
 
@@ -126,6 +130,9 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
 
     // Percentage win necessary to consider a split into children.
     private static final double MIN_WIN_FRACTION = 0.2;
+
+    // A child of a frequent block counts as hot at this fraction of the block's frequency.
+    private static final double FREQUENT_BLOCK_HOT_CHILD_FRACTION = 0.1;
 
     // Minimum frequency of the earliest schedule block to consider partial redundancy elimination
     // at all.
@@ -157,6 +164,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
         final boolean pruneLargeDominatorUsageTrees;
         final int dominatorUsageTreeMaxDepth;
         final int maxSplitsPerNode;
+        final double frequentBlockSplitLoss;
 
         BlockMap<BitSet> cachedReachableBlocksMap;
 
@@ -169,6 +177,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
             this.pruneLargeDominatorUsageTrees = Options.PruneLargeDominatorUsageTrees.getValue(options);
             this.dominatorUsageTreeMaxDepth = Options.DominatorUsageTreeMaxDepth.getValue(options);
             this.maxSplitsPerNode = Options.MaxSplitsPerNode.getValue(options);
+            this.frequentBlockSplitLoss = Options.FrequentBlockSplitLoss.getValue(options);
         }
 
         @Override
@@ -206,9 +215,36 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
                                 (block.getEndNode() instanceof IntegerSwitchNode integerSwitchNode && integerSwitchNode.mayEmitThreadedCode());
             }
 
+            /**
+             * The win a split out of this block must bring. A frequent block
+             * ({@link HIRBlock#isFrequentBlock()}) may split at a loss of up to
+             * {@link Options#FrequentBlockSplitLoss}: when the hot path computes the value once
+             * and the copies land on rare paths, the value is no longer live across them, and a
+             * rare path that needs a register no longer spills it in the hot block. Copies into
+             * two hot arms keep the inputs live in both instead, and a copy into a loop exit lets
+             * the value sink down the loop, where its inputs then live in its place; GameOfLife
+             * ran 3% slower each way, so both keep the usual win.
+             */
+            private double frequentBlockMinWinFraction(double myFrequency) {
+                if (frequentBlockSplitLoss <= 0 || !block.isFrequentBlock()) {
+                    return MIN_WIN_FRACTION;
+                }
+                int hotChildren = 0;
+                for (UsageNode child : children) {
+                    if (child.block.getLoopDepth() < block.getLoopDepth()) {
+                        return MIN_WIN_FRACTION;
+                    }
+                    if (child.block.getRelativeFrequency() >= FREQUENT_BLOCK_HOT_CHILD_FRACTION * myFrequency) {
+                        hotChildren++;
+                    }
+                }
+                return hotChildren > 1 ? MIN_WIN_FRACTION : -frequentBlockSplitLoss;
+            }
+
             public double optimize() {
                 double myFrequency = block.getRelativeFrequency();
                 boolean preferSplitting = block.isFastPathBlock();
+                double minWinFraction = preferSplitting ? MIN_WIN_FRACTION : frequentBlockMinWinFraction(myFrequency);
                 if (this.usages.size() == 0) {
                     // This block does not have usages => check if we should split or accumulate.
                     double childSum = 0;
@@ -219,7 +255,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
                         }
                     }
                     double curWin = myFrequency - childSum;
-                    if (preferSplitting || curWin > myFrequency * MIN_WIN_FRACTION) {
+                    if (preferSplitting || curWin > myFrequency * minWinFraction) {
                         // Take decision to split => it is beneficial to put definition into
                         // children.
                         win = curWin;
