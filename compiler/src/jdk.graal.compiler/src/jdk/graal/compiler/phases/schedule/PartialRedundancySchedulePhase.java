@@ -825,13 +825,13 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
                         BlockMap<ArrayList<FloatingReadNode>> watchListMap, LocationIdentity constrainingLocation, BlockMap<List<Node>> latestBlockToNodesMap, NodeBitMap visited) {
             boolean mayReuse = true;
             ArrayList<Node> splitNodes = new ArrayList<>();
-            DebugContext debug = currentNode.getDebug();
-            if (debug.isLogEnabled()) {
+            DebugContext log = currentNode.getDebug();
+            if (log.isLogEnabled()) {
                 StringBuilder where = new StringBuilder();
                 for (UsageNode split : splits) {
                     where.append(String.format(" B%d(f %.3f d %d)", split.block.getId(), split.block.getRelativeFrequency(), split.block.getLoopDepth()));
                 }
-                debug.log("PRE split %s from B%d (f %.3f d %d fastPath %b) into%s", currentNode, earliestBlock.getId(), earliestBlock.getRelativeFrequency(),
+                log.log("PRE split %s from B%d (f %.3f d %d fastPath %b) into%s", currentNode, earliestBlock.getId(), earliestBlock.getRelativeFrequency(),
                                 earliestBlock.getLoopDepth(), earliestBlock.isFastPathBlock(), where);
             }
 
