@@ -104,11 +104,12 @@ public final class CrucibleOptions {
      * from wherever they came.
      */
     public static void raiseLevel(EconomicMap<OptionKey<?>, Object> values, List<String> arguments) {
-        if (!(values.get(CrucibleProfile) instanceof String profile) || profile.isEmpty()) {
+        if (values.get(CrucibleProfile) instanceof String profile && !profile.isEmpty()) {
+            alignLoopHeadersAlike(values);
+        } else {
             trackPositionsForLibraryProfile(values);
         }
         leaveOutNewLoopTransformations(values);
-        alignLoopHeadersAlike(values);
         /*
          * Off unless asked for: upstream's de-duplication (new in 25.5) runs a canonicalization that
          * crashes on a phi with no value for one of its merge's ends, which the phase itself expects
@@ -146,15 +147,17 @@ public final class CrucibleOptions {
     }
 
     /**
-     * Aligns every loop header to 32 bytes, as upstream aligns only a header the block before it does
-     * not fall into; the others get 16. On processors with the Intel jump-conditional-code erratum
-     * the assembler pads any fused compare-and-branch that would cross a 32-byte line, so where a
-     * loop's body lands decides whether its hot path carries padding: BenchPGO's loop, entered by
-     * fall-through from its peeled first iteration, ran two nops an iteration and 10% slower than
-     * Oracle's, and at 32 runs 3% faster than it, with a profile; 4% faster than before without one.
-     * The fourteen Renaissance benchmarks are level either way, with the same peak memory, and the
-     * images the same size with a profile, up to 0.4% larger without; BranchBench without a profile
-     * loses 2%. Given explicitly, the option is left as given.
+     * With a profile, aligns every loop header to 32 bytes, as upstream aligns only a header the
+     * block before it does not fall into; the others get 16. On processors with the Intel
+     * jump-conditional-code erratum the assembler pads any fused compare-and-branch that would cross
+     * a 32-byte line, so where a loop's body lands decides whether its hot path carries padding:
+     * BenchPGO's loop, entered by fall-through from its peeled first iteration, ran two nops an
+     * iteration and 10% slower than Oracle's, and at 32 runs 3% faster than it. The fourteen
+     * Renaissance benchmarks, the Quarkus quickstart and PetClinic are level, with the same peak
+     * memory and images of the same size. Without a profile the same alignment is a lottery the
+     * other way: BenchPGO 4% faster, but BranchBench 2% and PetClinic's front page 1.5-3% slower,
+     * from two builds each, and images up to 0.4% larger; so 16 stays. Given explicitly, the option
+     * is left as given.
      */
     private static void alignLoopHeadersAlike(EconomicMap<OptionKey<?>, Object> values) {
         if (!values.containsKey(GraalOptions.LoopHeaderAlignment)) {
