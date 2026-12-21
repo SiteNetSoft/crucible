@@ -36,6 +36,7 @@ import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.phases.MidTier;
 import jdk.graal.compiler.duplication.phases.DeDuplicationPhase;
 import jdk.graal.compiler.loop.phases.SimulationBasedLoopPeeling;
+import jdk.graal.compiler.nodes.loop.DefaultLoopPolicies;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionType;
@@ -106,6 +107,7 @@ public final class CrucibleOptions {
     public static void raiseLevel(EconomicMap<OptionKey<?>, Object> values, List<String> arguments) {
         if (values.get(CrucibleProfile) instanceof String profile && !profile.isEmpty()) {
             alignLoopHeadersAlike(values);
+            invertLoopsWithSeveralBackEdges(values);
         } else {
             trackPositionsForLibraryProfile(values);
         }
@@ -162,6 +164,23 @@ public final class CrucibleOptions {
     private static void alignLoopHeadersAlike(EconomicMap<OptionKey<?>, Object> values) {
         if (!values.containsKey(GraalOptions.LoopHeaderAlignment)) {
             GraalOptions.LoopHeaderAlignment.update(values, GraalOptions.IsolatedLoopHeaderAlignment.getValue(new OptionValues(values)));
+        }
+    }
+
+    /**
+     * With a profile, lets loop inversion take a loop with several back edges too, which upstream's
+     * policy refuses. Inversion moves a loop's test to its end, so that each iteration runs one jump
+     * instead of two; a loop whose body ends in an if-else, as the hot loops of BenchPGO and
+     * BranchBench do, has two back edges and was left as it was, where Oracle's binary inverts it.
+     * With it BenchPGO runs 5% faster, BranchBench and JsonBench 1-2%, ArrayBench and GameOfLife
+     * the same, and the fourteen Renaissance benchmarks are 0.9% faster together (scrabble 2%,
+     * scala-stm-bench7 1.5%, none slower beyond its noise), with images of the same size on twelve
+     * and within 0.1% on the two others. Without a profile it is not measured, so the policy stays.
+     * Given explicitly, the option is left as given.
+     */
+    private static void invertLoopsWithSeveralBackEdges(EconomicMap<OptionKey<?>, Object> values) {
+        if (!values.containsKey(DefaultLoopPolicies.Options.InvertMultiEndLoops)) {
+            DefaultLoopPolicies.Options.InvertMultiEndLoops.update(values, true);
         }
     }
 
