@@ -39,6 +39,7 @@ import jdk.graal.compiler.loop.phases.SimulationBasedLoopPeeling;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionType;
+import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.common.priorityinline.PriorityInliningPhase;
 
 /** Build-time and run-time options of the CrucibleVM profiling pipeline. */
@@ -107,6 +108,7 @@ public final class CrucibleOptions {
             trackPositionsForLibraryProfile(values);
         }
         leaveOutNewLoopTransformations(values);
+        alignLoopHeadersAlike(values);
         /*
          * Off unless asked for: upstream's de-duplication (new in 25.5) runs a canonicalization that
          * crashes on a phi with no value for one of its merge's ends, which the phase itself expects
@@ -140,6 +142,23 @@ public final class CrucibleOptions {
             if (!values.containsKey(key)) {
                 key.update(values, false);
             }
+        }
+    }
+
+    /**
+     * Aligns every loop header to 32 bytes, as upstream aligns only a header the block before it does
+     * not fall into; the others get 16. On processors with the Intel jump-conditional-code erratum
+     * the assembler pads any fused compare-and-branch that would cross a 32-byte line, so where a
+     * loop's body lands decides whether its hot path carries padding: BenchPGO's loop, entered by
+     * fall-through from its peeled first iteration, ran two nops an iteration and 10% slower than
+     * Oracle's, and at 32 runs 3% faster than it, with a profile; 4% faster than before without one.
+     * The fourteen Renaissance benchmarks are level either way, with the same peak memory, and the
+     * images the same size with a profile, up to 0.4% larger without; BranchBench without a profile
+     * loses 2%. Given explicitly, the option is left as given.
+     */
+    private static void alignLoopHeadersAlike(EconomicMap<OptionKey<?>, Object> values) {
+        if (!values.containsKey(GraalOptions.LoopHeaderAlignment)) {
+            GraalOptions.LoopHeaderAlignment.update(values, GraalOptions.IsolatedLoopHeaderAlignment.getValue(new OptionValues(values)));
         }
     }
 
