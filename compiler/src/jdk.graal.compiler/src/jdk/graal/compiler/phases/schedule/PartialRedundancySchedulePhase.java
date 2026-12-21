@@ -124,6 +124,9 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
         public static final OptionKey<Double> FastPathSplitWinFraction = new OptionKey<>(0D);
         @Option(help = "In a block with the fast-path hint, split past MaxSplitsPerNode.", type = OptionType.Debug)
         public static final OptionKey<Boolean> FastPathSplitCapLifted = new OptionKey<>(true);
+        @Option(help = "Split at a loss in a block with the fast-path hint only when at most one child is hot, that is runs at least this " +
+                       "fraction of the block's frequency; with several hot children the usual win is required. 0 does not look at the children.", type = OptionType.Debug)
+        public static final OptionKey<Double> FastPathSplitHotChild = new OptionKey<>(0D);
         // @formatter:on
     }
 
@@ -171,6 +174,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
         final double fastPathSplitWinFraction;
         final boolean fastPathForcedSplitting;
         final boolean fastPathSplitCapLifted;
+        final double fastPathSplitHotChild;
 
         BlockMap<BitSet> cachedReachableBlocksMap;
 
@@ -187,6 +191,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
             this.fastPathSplitWinFraction = Options.FastPathSplitWinFraction.getValue(options);
             this.fastPathForcedSplitting = Options.FastPathForcedSplitting.getValue(options);
             this.fastPathSplitCapLifted = Options.FastPathSplitCapLifted.getValue(options);
+            this.fastPathSplitHotChild = Options.FastPathSplitHotChild.getValue(options);
         }
 
         @Override
@@ -228,7 +233,26 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
                 double myFrequency = block.getRelativeFrequency();
                 boolean fastPath = fastPathSplitting && block.isFastPathBlock();
                 boolean preferSplitting = fastPath && fastPathForcedSplitting;
-                double minWinFraction = fastPath && !preferSplitting ? fastPathSplitWinFraction : MIN_WIN_FRACTION;
+                double minWinFraction = MIN_WIN_FRACTION;
+                if (fastPath && !preferSplitting) {
+                    minWinFraction = fastPathSplitWinFraction;
+                    if (fastPathSplitHotChild > 0 && fastPathSplitWinFraction < 0) {
+                        /*
+                         * A split at a loss pays only when the hot path computes the value once and
+                         * the copies land on rare paths, so that the value is no longer live across
+                         * them. Copies into two hot arms keep the inputs live in both instead.
+                         */
+                        int hotChildren = 0;
+                        for (UsageNode child : children) {
+                            if (child.block.getRelativeFrequency() >= fastPathSplitHotChild * myFrequency) {
+                                hotChildren++;
+                            }
+                        }
+                        if (hotChildren > 1) {
+                            minWinFraction = MIN_WIN_FRACTION;
+                        }
+                    }
+                }
                 if (this.usages.size() == 0) {
                     // This block does not have usages => check if we should split or accumulate.
                     double childSum = 0;
@@ -831,7 +855,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
                 for (UsageNode split : splits) {
                     where.append(String.format(" B%d(f %.3f d %d)", split.block.getId(), split.block.getRelativeFrequency(), split.block.getLoopDepth()));
                 }
-                log.log("PRE split %s in %s from B%d (f %.3f d %d fastPath %b) into%s", currentNode, currentNode.graph().method() == null ? "?" : currentNode.graph().method().format("%H.%n"),
+                log.log("PRE split %s in %s from B%d (f %.3f d %d fastPath %b) into%s", currentNode, ((StructuredGraph) currentNode.graph()).method() == null ? "?" : ((StructuredGraph) currentNode.graph()).method().format("%H.%n"),
                                 earliestBlock.getId(), earliestBlock.getRelativeFrequency(), earliestBlock.getLoopDepth(), earliestBlock.isFastPathBlock(), where);
             }
 
