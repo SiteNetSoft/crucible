@@ -310,8 +310,15 @@ public final class CrucibleProfileFeature implements InternalFeature {
             var loopPeeling = suites.getHighTier().findPhase(LoopPeelingPhase.class);
             if (loopPeeling != null) {
                 var policies = new CruciblePeelingPolicies(SimulationBasedLoopPeeling.getHighTierPeelingFactors(HostedOptionValues.singleton().get()), !"classic".equals(peeling),
-                                "profiled".equals(peeling), CrucibleOptions.CruciblePeelingMinFrequency.getValue(), peelingTrace, peelingSkip);
+                                "profiled".equals(peeling), CrucibleOptions.CruciblePeelingMinFrequency.getValue(), peelingTrace, peelingSkip, "high");
                 loopPeeling.set(new LoopPeelingPhase(policies, CanonicalizerPhase.create()));
+            }
+            /* The mid tier peels once more, with its own factors. */
+            var midPeeling = suites.getMidTier().findPhase(LoopPeelingPhase.class);
+            if (midPeeling != null) {
+                var policies = new CruciblePeelingPolicies(SimulationBasedLoopPeeling.getMidTierPeelingFactors(HostedOptionValues.singleton().get()), !"classic".equals(peeling),
+                                "profiled".equals(peeling), CrucibleOptions.CruciblePeelingMinFrequency.getValue(), peelingTrace, peelingSkip, "mid");
+                midPeeling.set(new LoopPeelingPhase(policies, CanonicalizerPhase.create()));
             }
         }
         hostedSuites.add(suites);

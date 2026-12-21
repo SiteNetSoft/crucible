@@ -56,6 +56,7 @@ public final class CruciblePeelingPolicies extends DefaultLoopPolicies {
     private final double minimumFrequency;
     private final String trace;
     private final String[] skip;
+    private final String tier;
 
     /**
      * @param simulate whether the simulation's choices count besides the old policy's
@@ -63,8 +64,9 @@ public final class CruciblePeelingPolicies extends DefaultLoopPolicies {
      *            this, "*" for all, "" for none
      * @param skip method name substrings whose loops are not peeled at all
      */
-    public CruciblePeelingPolicies(LoopPeelingFactors factors, boolean simulate, boolean profiledOnly, double minimumFrequency, String trace, String[] skip) {
+    public CruciblePeelingPolicies(LoopPeelingFactors factors, boolean simulate, boolean profiledOnly, double minimumFrequency, String trace, String[] skip, String tier) {
         this.factors = factors;
+        this.tier = tier;
         this.simulate = simulate;
         this.profiledOnly = profiledOnly;
         this.minimumFrequency = minimumFrequency;
@@ -83,7 +85,7 @@ public final class CruciblePeelingPolicies extends DefaultLoopPolicies {
         boolean classic = super.shouldPeel(loop, cfg, providers, peelingIteration);
         boolean simulation = SimulationBasedLoopPeeling.shouldPeel(factors, loop, cfg, providers, peelingIteration);
         if (classic != simulation && ("*".equals(trace) || !trace.isEmpty() && method.contains(trace))) {
-            System.out.printf("Crucible: peeling %s loop@%d old=%s sim=%s counted=%s size=%d freq=%.1f iteration=%d%n", method, loop.loopBegin().getId(), classic ? "yes" : "no",
+            System.out.printf("Crucible: peeling %s %s loop@%d old=%s sim=%s counted=%s size=%d freq=%.1f iteration=%d%n", tier, method, loop.loopBegin().getId(), classic ? "yes" : "no",
                             simulation ? "yes" : "no", loop.detectCounted() ? "yes" : "no", loop.size(), loop.getCFGLoop().getHeader().getRelativeFrequency(), peelingIteration);
         }
         if (classic) {
