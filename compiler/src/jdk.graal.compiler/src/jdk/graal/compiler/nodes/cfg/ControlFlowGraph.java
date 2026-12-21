@@ -99,6 +99,9 @@ public final class ControlFlowGraph implements AbstractControlFlowGraph<HIRBlock
         public static final OptionKey<Boolean> DumpEndVersusExitLoopFrequencies = new OptionKey<>(false);
         @Option(help = "Scaling factor of frequency difference computed based on loop ends or exits", type = OptionType.Debug)
         public static final OptionKey<Double> LoopExitVsLoopEndFrequencyDiff = new OptionKey<>(1000D);
+        @Option(help = "Give the register allocator's fast-path hint to every block whose frequency is at least this fraction of the " +
+                       "most frequent block's, so that a value another path spills stays in its register there. 0 gives it to no block by frequency.", type = OptionType.Expert)
+        public static final OptionKey<Double> FastPathFrequency = new OptionKey<>(0D);
         //@formatter:on
     }
 
@@ -949,6 +952,30 @@ public final class ControlFlowGraph implements AbstractControlFlowGraph<HIRBlock
             }
             if (isStubFastPathBlock(block)) {
                 markPredecessorPaths(block, visited);
+            }
+        }
+        markFrequentBlocks();
+    }
+
+    /**
+     * Marks the blocks that run most often, by {@link CFGOptions#FastPathFrequency}. A value that a
+     * rarely taken path forces out of its register is otherwise stored at its definition, which can
+     * be inside the hottest loop when the rare paths that reload it share no dominator but that
+     * loop: BranchBench's loop stored three such values an iteration.
+     */
+    private void markFrequentBlocks() {
+        double fraction = CFGOptions.FastPathFrequency.getValue(graph.getOptions());
+        if (fraction <= 0) {
+            return;
+        }
+        double max = 0;
+        for (HIRBlock block : reversePostOrder) {
+            max = Math.max(max, block.getRelativeFrequency());
+        }
+        double threshold = fraction * max;
+        for (HIRBlock block : reversePostOrder) {
+            if (block.getRelativeFrequency() >= threshold) {
+                block.markFastPathBlock();
             }
         }
     }
