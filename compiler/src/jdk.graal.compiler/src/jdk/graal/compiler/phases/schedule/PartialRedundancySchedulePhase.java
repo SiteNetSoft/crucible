@@ -831,8 +831,8 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
                 for (UsageNode split : splits) {
                     where.append(String.format(" B%d(f %.3f d %d)", split.block.getId(), split.block.getRelativeFrequency(), split.block.getLoopDepth()));
                 }
-                log.log("PRE split %s from B%d (f %.3f d %d fastPath %b) into%s", currentNode, earliestBlock.getId(), earliestBlock.getRelativeFrequency(),
-                                earliestBlock.getLoopDepth(), earliestBlock.isFastPathBlock(), where);
+                log.log("PRE split %s in %s from B%d (f %.3f d %d fastPath %b) into%s", currentNode, currentNode.graph().method() == null ? "?" : currentNode.graph().method().format("%H.%n"),
+                                earliestBlock.getId(), earliestBlock.getRelativeFrequency(), earliestBlock.getLoopDepth(), earliestBlock.isFastPathBlock(), where);
             }
 
             for (UsageNode split : splits) {
