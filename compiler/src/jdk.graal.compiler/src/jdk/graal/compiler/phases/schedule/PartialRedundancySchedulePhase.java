@@ -117,6 +117,9 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
         @Option(help = "Split a shared expression into the children of every block that carries the register allocator's fast-path hint, " +
                        "whatever the frequencies say, and past MaxSplitsPerNode.", type = OptionType.Debug)
         public static final OptionKey<Boolean> FastPathSplitting = new OptionKey<>(true);
+        @Option(help = "In a block with the fast-path hint, split a shared expression into the children when the win is at least this fraction " +
+                       "of the block's frequency, instead of always. A negative value splits always.", type = OptionType.Debug)
+        public static final OptionKey<Double> FastPathSplitWinFraction = new OptionKey<>(-1D);
         // @formatter:on
     }
 
@@ -161,6 +164,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
         final int dominatorUsageTreeMaxDepth;
         final int maxSplitsPerNode;
         final boolean fastPathSplitting;
+        final double fastPathSplitWinFraction;
 
         BlockMap<BitSet> cachedReachableBlocksMap;
 
@@ -174,6 +178,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
             this.dominatorUsageTreeMaxDepth = Options.DominatorUsageTreeMaxDepth.getValue(options);
             this.maxSplitsPerNode = Options.MaxSplitsPerNode.getValue(options);
             this.fastPathSplitting = Options.FastPathSplitting.getValue(options);
+            this.fastPathSplitWinFraction = Options.FastPathSplitWinFraction.getValue(options);
         }
 
         @Override
@@ -213,7 +218,9 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
 
             public double optimize() {
                 double myFrequency = block.getRelativeFrequency();
-                boolean preferSplitting = fastPathSplitting && block.isFastPathBlock();
+                boolean fastPath = fastPathSplitting && block.isFastPathBlock();
+                boolean preferSplitting = fastPath && fastPathSplitWinFraction < 0;
+                double minWinFraction = fastPath && !preferSplitting ? fastPathSplitWinFraction : MIN_WIN_FRACTION;
                 if (this.usages.size() == 0) {
                     // This block does not have usages => check if we should split or accumulate.
                     double childSum = 0;
@@ -224,7 +231,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
                         }
                     }
                     double curWin = myFrequency - childSum;
-                    if (preferSplitting || curWin > myFrequency * MIN_WIN_FRACTION) {
+                    if (preferSplitting || curWin > myFrequency * minWinFraction) {
                         // Take decision to split => it is beneficial to put definition into
                         // children.
                         win = curWin;
