@@ -337,6 +337,10 @@ public final class CrucibleOptions {
                     "as before 25.6. 0 leaves every loop to the old policy.", type = OptionType.Expert)//
     public static final HostedOptionKey<Double> CruciblePeelingHotFrequency = new HostedOptionKey<>(0.0);
 
+    @Option(help = "What becomes of a loop hotter than CruciblePeelingHotFrequency: \"simulation\" peels it when peeling by simulation finds something to fold, " +
+                    "\"none\" never peels it.", type = OptionType.Expert)//
+    public static final HostedOptionKey<String> CruciblePeelingHotPolicy = new HostedOptionKey<>("simulation");
+
     @Option(help = "Report every loop the old peeling policy and peeling by simulation disagree on, in methods whose name contains this substring; * for all.", type = OptionType.Debug)//
     public static final HostedOptionKey<String> CruciblePeelingTrace = new HostedOptionKey<>("");
 

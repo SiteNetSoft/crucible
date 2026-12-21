@@ -60,6 +60,7 @@ public final class CruciblePeelingPolicies extends DefaultLoopPolicies {
     private final String[] skip;
     private final String tier;
     private final double hotFrequency;
+    private final boolean hotUnpeeled;
 
     /**
      * @param simulate whether the simulation's choices count besides the old policy's
@@ -67,12 +68,14 @@ public final class CruciblePeelingPolicies extends DefaultLoopPolicies {
      *            this, "*" for all, "" for none
      * @param skip method name substrings whose loops are not peeled at all
      * @param hotFrequency from this header frequency on the simulation alone decides, 0 for never
+     * @param hotUnpeeled whether a loop that hot is not peeled at all instead
      */
     public CruciblePeelingPolicies(LoopPeelingFactors factors, boolean simulate, boolean profiledOnly, double minimumFrequency, String trace, String[] skip, String tier,
-                    double hotFrequency) {
+                    double hotFrequency, boolean hotUnpeeled) {
         this.factors = factors;
         this.tier = tier;
         this.hotFrequency = hotFrequency;
+        this.hotUnpeeled = hotUnpeeled;
         this.simulate = simulate;
         this.profiledOnly = profiledOnly;
         this.minimumFrequency = minimumFrequency;
@@ -100,13 +103,14 @@ public final class CruciblePeelingPolicies extends DefaultLoopPolicies {
              * old policy peels nearly every loop (BenchPGO's hot loop: 10% slower), the simulation
              * only one with something to fold.
              */
-            if (classic && !simulation) {
+            boolean peel = simulation && !hotUnpeeled;
+            if (classic && !peel) {
                 HOT_DECLINED.incrementAndGet();
             }
-            if (simulation) {
+            if (peel) {
                 SIMULATION.incrementAndGet();
             }
-            return simulation;
+            return peel;
         }
         if (classic) {
             CLASSIC.incrementAndGet();
