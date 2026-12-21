@@ -86,7 +86,7 @@ public final class LinearScanOptimizeSpillPositionPhase extends LinearScanAlloca
          * fast-path hint, hoisting the spill store to a dominator could introduce memory traffic in
          * that block.
          */
-        if (allocator.splitFamilyCoversFastPathBlock(interval)) {
+        if (LinearScan.Options.LIROptLSRAFastPathSpillPosition.getValue(allocator.getOptions()) && allocator.splitFamilyCoversFastPathBlock(interval)) {
             // TODO (GR-69742): Generalize this optimization to handle generic cases based on split
             // block frequencies
             interval.setSpillState(SpillState.NoOptimization);

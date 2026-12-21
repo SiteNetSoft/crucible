@@ -358,6 +358,7 @@ class LinearScanWalker extends IntervalWalker {
     void spillCollectActiveAny(RegisterPriority registerPriority) {
         try (DebugCloseable t = allocator.start(spillCollectActiveAny)) {
             boolean preferStateOnlyVictim = registerPriority == RegisterPriority.LiveAtLoopEnd &&
+                            LinearScan.Options.LIROptLSRAFastPathStateOnlyVictim.getValue(allocator.getOptions()) &&
                             allocator.blockForId(currentPosition).isFastPathBlock();
             Interval interval = activeLists.get(RegisterBinding.Any);
             while (!interval.isEndMarker()) {
@@ -899,7 +900,7 @@ class LinearScanWalker extends IntervalWalker {
 
                         if (isRegister(parent.location())) {
                             if (parent.firstUsage(RegisterPriority.ShouldHaveRegister) == Integer.MAX_VALUE &&
-                                            !allocator.intervalCoversFastPathBlock(parent)) {
+                                            !(LinearScan.Options.LIROptLSRAFastPathKickOutGuard.getValue(allocator.getOptions()) && allocator.intervalCoversFastPathBlock(parent))) {
                                 // parent is never used, so kick it out of its assigned register
                                 if (debug.isLogEnabled()) {
                                     debug.log("kicking out interval %d out of its register because it is never used", parent.operandNumber);
@@ -1376,7 +1377,7 @@ class LinearScanWalker extends IntervalWalker {
                 // collect current usage of registers
                 initUseLists(false);
                 spillExcludeActiveFixed();
-                if (registerPriority == RegisterPriority.LiveAtLoopEnd) {
+                if (registerPriority == RegisterPriority.LiveAtLoopEnd && LinearScan.Options.LIROptLSRAFastPathExclude.getValue(allocator.getOptions())) {
                     // try to avoid registers used/defined in the current block in the first
                     // iteration
                     spillExcludeIntervalsDefinedOrUsedAtCurrentFastPathBlock();

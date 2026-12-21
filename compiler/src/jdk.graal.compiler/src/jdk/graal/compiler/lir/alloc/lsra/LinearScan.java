@@ -124,6 +124,14 @@ public class LinearScan {
         public static final OptionKey<Integer> LIROptLSRAMaxFastPathRecoverySplits = new OptionKey<>(100);
         @Option(help = "Maximum number of LIR blocks in a compilation eligible for fast-path spill recovery. Non-positive values disable this optimization.", type = OptionType.Debug)
         public static final OptionKey<Integer> LIROptLSRAMaxBlocksForFastPathRecovery = new OptionKey<>(400);
+        @Option(help = "In a fast-path block, leave the values the block defines or uses out of the choice of spill victims", type = OptionType.Debug)
+        public static final OptionKey<Boolean> LIROptLSRAFastPathExclude = new OptionKey<>(true);
+        @Option(help = "Do not move the spill store of a value that covers a fast-path block to a dominator", type = OptionType.Debug)
+        public static final OptionKey<Boolean> LIROptLSRAFastPathSpillPosition = new OptionKey<>(true);
+        @Option(help = "Keep an unused register part of a spilled value in its register when it covers a fast-path block", type = OptionType.Debug)
+        public static final OptionKey<Boolean> LIROptLSRAFastPathKickOutGuard = new OptionKey<>(true);
+        @Option(help = "In a fast-path block, prefer as spill victim a value that needs no register again", type = OptionType.Debug)
+        public static final OptionKey<Boolean> LIROptLSRAFastPathStateOnlyVictim = new OptionKey<>(true);
         @Option(help = "Use binary search if interval is longer than this limit", type = OptionType.Debug)
         public static final OptionKey<Integer> IntervalBinarySearchLimit = new OptionKey<>(100);
         // @formatter:on
