@@ -49,6 +49,8 @@ public final class CruciblePeelingPolicies extends DefaultLoopPolicies {
     public static final AtomicLong SIMULATION = new AtomicLong();
     /** Loops the simulation would have peeled but the profile had not seen often enough. */
     public static final AtomicLong HELD_BACK = new AtomicLong();
+    /** Hot loops the old policy would have peeled and the simulation declined. */
+    public static final AtomicLong HOT_DECLINED = new AtomicLong();
 
     private final LoopPeelingFactors factors;
     private final boolean simulate;
@@ -57,16 +59,20 @@ public final class CruciblePeelingPolicies extends DefaultLoopPolicies {
     private final String trace;
     private final String[] skip;
     private final String tier;
+    private final double hotFrequency;
 
     /**
      * @param simulate whether the simulation's choices count besides the old policy's
      * @param trace print every loop the two policies disagree on in a method whose name contains
      *            this, "*" for all, "" for none
      * @param skip method name substrings whose loops are not peeled at all
+     * @param hotFrequency from this header frequency on the simulation alone decides, 0 for never
      */
-    public CruciblePeelingPolicies(LoopPeelingFactors factors, boolean simulate, boolean profiledOnly, double minimumFrequency, String trace, String[] skip, String tier) {
+    public CruciblePeelingPolicies(LoopPeelingFactors factors, boolean simulate, boolean profiledOnly, double minimumFrequency, String trace, String[] skip, String tier,
+                    double hotFrequency) {
         this.factors = factors;
         this.tier = tier;
+        this.hotFrequency = hotFrequency;
         this.simulate = simulate;
         this.profiledOnly = profiledOnly;
         this.minimumFrequency = minimumFrequency;
@@ -87,6 +93,20 @@ public final class CruciblePeelingPolicies extends DefaultLoopPolicies {
         if (classic != simulation && ("*".equals(trace) || !trace.isEmpty() && method.contains(trace))) {
             System.out.printf("Crucible: peeling %s %s loop@%d old=%s sim=%s counted=%s size=%d freq=%.1f iteration=%d%n", tier, method, loop.loopBegin().getId(), classic ? "yes" : "no",
                             simulation ? "yes" : "no", loop.detectCounted() ? "yes" : "no", loop.size(), loop.getCFGLoop().getHeader().getRelativeFrequency(), peelingIteration);
+        }
+        if (hotFrequency > 0 && loop.getCFGLoop().getHeader().getRelativeFrequency() >= hotFrequency) {
+            /*
+             * The first iteration of a loop run this often is not worth a copy of the body; the
+             * old policy peels nearly every loop (BenchPGO's hot loop: 10% slower), the simulation
+             * only one with something to fold.
+             */
+            if (classic && !simulation) {
+                HOT_DECLINED.incrementAndGet();
+            }
+            if (simulation) {
+                SIMULATION.incrementAndGet();
+            }
+            return simulation;
         }
         if (classic) {
             CLASSIC.incrementAndGet();

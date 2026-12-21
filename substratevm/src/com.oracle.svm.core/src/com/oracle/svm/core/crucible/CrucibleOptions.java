@@ -333,6 +333,10 @@ public final class CrucibleOptions {
     @Option(help = "With -H:CruciblePeeling=profiled, how often the profile must have seen a loop, per call of its method, for the simulation to peel it.", type = OptionType.Expert)//
     public static final HostedOptionKey<Double> CruciblePeelingMinFrequency = new HostedOptionKey<>(4.0);
 
+    @Option(help = "From this header frequency on, peeling by simulation alone decides whether a loop is peeled; below it the old policy peels " +
+                    "as before 25.6. 0 leaves every loop to the old policy.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Double> CruciblePeelingHotFrequency = new HostedOptionKey<>(0.0);
+
     @Option(help = "Report every loop the old peeling policy and peeling by simulation disagree on, in methods whose name contains this substring; * for all.", type = OptionType.Debug)//
     public static final HostedOptionKey<String> CruciblePeelingTrace = new HostedOptionKey<>("");
 
