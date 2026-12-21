@@ -127,6 +127,8 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
         @Option(help = "Split at a loss in a block with the fast-path hint only when at most one child is hot, that is runs at least this " +
                        "fraction of the block's frequency; with several hot children the usual win is required. 0 does not look at the children.", type = OptionType.Debug)
         public static final OptionKey<Double> FastPathSplitHotChild = new OptionKey<>(0D);
+        @Option(help = "Split at a loss in a block with the fast-path hint only into children inside the block's loops, not into loop exits.", type = OptionType.Debug)
+        public static final OptionKey<Boolean> FastPathSplitInLoop = new OptionKey<>(false);
         // @formatter:on
     }
 
@@ -175,6 +177,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
         final boolean fastPathForcedSplitting;
         final boolean fastPathSplitCapLifted;
         final double fastPathSplitHotChild;
+        final boolean fastPathSplitInLoop;
 
         BlockMap<BitSet> cachedReachableBlocksMap;
 
@@ -192,6 +195,7 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
             this.fastPathForcedSplitting = Options.FastPathForcedSplitting.getValue(options);
             this.fastPathSplitCapLifted = Options.FastPathSplitCapLifted.getValue(options);
             this.fastPathSplitHotChild = Options.FastPathSplitHotChild.getValue(options);
+            this.fastPathSplitInLoop = Options.FastPathSplitInLoop.getValue(options);
         }
 
         @Override
@@ -243,12 +247,18 @@ public final class PartialRedundancySchedulePhase extends BasePhase<CoreProvider
                          * them. Copies into two hot arms keep the inputs live in both instead.
                          */
                         int hotChildren = 0;
+                        boolean exits = false;
                         for (UsageNode child : children) {
                             if (child.block.getRelativeFrequency() >= fastPathSplitHotChild * myFrequency) {
                                 hotChildren++;
                             }
+                            exits |= child.block.getLoopDepth() < block.getLoopDepth();
                         }
-                        if (hotChildren > 1) {
+                        if (hotChildren > 1 || (fastPathSplitInLoop && exits)) {
+                            /*
+                             * Copies into loop exits let the value sink to the next block of the
+                             * loop, where its inputs then live instead of it: GameOfLife 3% slower.
+                             */
                             minWinFraction = MIN_WIN_FRACTION;
                         }
                     }
