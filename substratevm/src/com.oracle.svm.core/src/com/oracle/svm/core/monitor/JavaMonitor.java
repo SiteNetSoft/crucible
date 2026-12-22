@@ -293,7 +293,14 @@ public final class JavaMonitor extends JavaMonitorQueuedSynchronizer {
     /** @return one of the constants of {@link FastMonitorExitStatus}. */
     int tryFastBalancedMonitorExit() {
         // Note that JNI forbids exiting a monitor acquired with monitorenter and breaking balancing
-        ReplacementsUtil.dynamicAssert(getState() == getCurrentThreadIdentity(), "compiler must enforce balanced monitor use");
+        if (ReplacementsUtil.REPLACEMENTS_ASSERTIONS_ENABLED) {
+            /*
+             * Evaluate the condition only when the assertion is live: the state is volatile, and
+             * since the compiler keeps the memory ordering of an unused read, the plain call would
+             * leave a volatile read of the state on every monitor exit's fast path.
+             */
+            ReplacementsUtil.dynamicAssert(getState() == getCurrentThreadIdentity(), "compiler must enforce balanced monitor use");
+        }
 
         boolean free = (acquisitions == 1);
         if (probability(FREQUENT_PROBABILITY, free)) {
