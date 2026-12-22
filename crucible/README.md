@@ -285,6 +285,11 @@ about 165 and 203 MB and not 195 and 253. mnemonics runs in one of two modes, ab
 in either setting; the mode goes with the eden size the policy chooses, and a comparison of few runs can
 show a 10% difference that is only which mode each run landed in.
 `-XX:SerialGCOldGrowthFactor=<n>` sets the multiple at run time, and 0 waits for the capacity as before.
+Since 2026-12-22 the factor may be a fraction. Oracle's binaries collect Avro's old generation at about
+1.5 times the live data; measured on one image per program with the factor set at run time, 1.5 runs
+Avro 22% slower in the same memory, akka-uct 7% slower in 20% less, H2 2.5% slower in 3% less, and
+Checkstyle, PMD, POI, Rhino, Jackson, scrabble, the two mnemonics and scala-stm-bench7 as before, so the
+default stays 2; 1.25 costs Avro 30% and akka-uct 12% for 12% and 25% less memory.
 When a young collection promotes beyond the old generation's capacity and the last complete collection
 kept more than three quarters of it, the live data is growing, and collecting the whole heap again
 reclaims little; since 2026-11-24 the collector grows the old generation to what that data asks for
