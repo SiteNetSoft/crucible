@@ -35,6 +35,7 @@ import com.oracle.svm.shared.option.HostedOptionKey;
 import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.phases.MidTier;
 import jdk.graal.compiler.duplication.phases.DeDuplicationPhase;
+import jdk.graal.compiler.loop.phases.InjectLoopCounterStampsPhase;
 import jdk.graal.compiler.loop.phases.SimulationBasedLoopPeeling;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionKey;
@@ -134,9 +135,15 @@ public final class CrucibleOptions {
      * faster); with one, 1.6% in two sessions (scrabble 11%, akka-uct and fj-kmeans 5%, reactors
      * 4% faster with them), ArrayBench 12%, the Quarkus quickstart 2% and PetClinic's front page
      * 6%. Images are about 3% larger without them. Each option given is left as given.
+     *
+     * The loop-counter stamps 25.6 injects go too: on this tree they changed no time (the five
+     * samples and the fourteen within 1% with a profile, the same output) and compiled loop-heavy
+     * methods up to ten times larger, two thirds of the code growth from 25.4 to 25.6 (Apache Tika's
+     * image 1.8 MB of 2.7, the fourteen 1.6%, the samples 2.4% smaller without them).
      */
     private static void leaveOutNewLoopTransformations(EconomicMap<OptionKey<?>, Object> values) {
-        for (OptionKey<Boolean> key : List.of(SimulationBasedLoopPeeling.Options.SimulationBasedLoopPeeling, MidTier.Options.StripMineCountedLoops, MidTier.Options.StripMineNonCountedLoops)) {
+        for (OptionKey<Boolean> key : List.of(SimulationBasedLoopPeeling.Options.SimulationBasedLoopPeeling, MidTier.Options.StripMineCountedLoops, MidTier.Options.StripMineNonCountedLoops,
+                        InjectLoopCounterStampsPhase.Options.OptLoopPhiStamps)) {
             if (!values.containsKey(key)) {
                 key.update(values, false);
             }
