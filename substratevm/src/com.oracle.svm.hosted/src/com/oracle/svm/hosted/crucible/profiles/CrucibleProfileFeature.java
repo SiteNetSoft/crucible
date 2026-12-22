@@ -35,6 +35,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.core.crucible.CrucibleColdCode;
 import com.oracle.svm.core.crucible.CrucibleOptions;
 import com.oracle.svm.core.crucible.CrucibleProfile;
 import com.oracle.svm.core.crucible.CrucibleProfileParser;
@@ -103,6 +104,9 @@ public final class CrucibleProfileFeature implements InternalFeature {
         }
         parsedProfile = profile;
         ImageSingletons.add(PGOProfilesLookup.class, new CrucibleProfilesLookup(profile));
+        if (CrucibleOptions.CrucibleColdCodeSize.getValue()) {
+            CrucibleColdCode.setTest(CruciblePolicyFactory::isCold);
+        }
         /*
          * Must win the race with NativeImageGenerator.setDefaultConfiguration, which runs after
          * afterRegistration and keeps whichever hosted configuration was registered first.
