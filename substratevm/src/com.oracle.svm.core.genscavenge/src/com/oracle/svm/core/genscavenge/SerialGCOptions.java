@@ -83,10 +83,10 @@ public final class SerialGCOptions {
                     "Serial GC with collection policy 'Adaptive2' only.", type = OptionType.User)//
     public static final RuntimeOptionKey<Boolean> SerialGCShrinkWhilePromoting = new RuntimeOptionKey<>(false, null, SERIAL_GC_ONLY);
 
-    @Option(help = "Collect completely once the old generation holds this many times what the last complete collection kept, 16 MB at the least. Promoted garbage is " +
-                    "otherwise reclaimed only when the old generation reaches its capacity, which with -Xms is nearly the whole heap. 0 waits for the capacity. " +
-                    "Serial GC with collection policy 'Adaptive2' only.", type = OptionType.User)//
-    public static final RuntimeOptionKey<Integer> SerialGCOldGrowthFactor = new RuntimeOptionKey<>(2, null, SERIAL_GC_ONLY);
+    @Option(help = "Collect completely once the old generation holds this many times what the last complete collection kept, 16 MB at the least; a fraction such as 1.5 " +
+                    "is allowed. Promoted garbage is otherwise reclaimed only when the old generation reaches its capacity, which with -Xms is nearly the whole heap. " +
+                    "0 waits for the capacity. Serial GC with collection policy 'Adaptive2' only.", type = OptionType.User)//
+    public static final RuntimeOptionKey<Double> SerialGCOldGrowthFactor = new RuntimeOptionKey<>(2.0, null, SERIAL_GC_ONLY);
 
     @Option(help = "How many times the last complete collection's pause the program must run before the growth rule may ask for another, which bounds what " +
                     "the rule costs a program that promotes much to 1/N of its time. A short program promotes its garbage during that quiet period and keeps it: " +

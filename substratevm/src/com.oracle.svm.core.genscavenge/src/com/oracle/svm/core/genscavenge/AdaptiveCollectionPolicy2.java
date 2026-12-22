@@ -260,12 +260,12 @@ class AdaptiveCollectionPolicy2 extends AdaptiveCollectionPolicy2Base {
      */
     private boolean oldGenerationGrewPastItsLive() {
         oldGrowthCollectionRequested = false;
-        int factor = SerialGCOptions.SerialGCOldGrowthFactor.getValue();
+        double factor = SerialGCOptions.SerialGCOldGrowthFactor.getValue();
         if (factor <= 0) {
             return false;
         }
         UnsignedWord oldUsed = HeapImpl.getHeapImpl().getOldGeneration().getChunkBytes();
-        UnsignedWord limit = UnsignedUtils.max(oldLiveAfterLastCompleteCollection.multiply(factor), oldGrowthFloor);
+        UnsignedWord limit = UnsignedUtils.max(UnsignedUtils.fromDouble(UnsignedUtils.toDouble(oldLiveAfterLastCompleteCollection) * factor), oldGrowthFloor);
         if (oldUsed.belowThan(limit)) {
             return false;
         }
@@ -569,8 +569,8 @@ class AdaptiveCollectionPolicy2 extends AdaptiveCollectionPolicy2Base {
                 /* The rule took growth for garbage: if less than half of the old generation went, ask later next time. */
                 UnsignedWord oldBefore = acc.getOldGenerationBeforeChunkBytes();
                 if (oldLive.multiply(2).aboveThan(oldBefore)) {
-                    int factor = Math.max(SerialGCOptions.SerialGCOldGrowthFactor.getValue(), 1);
-                    oldGrowthFloor = UnsignedUtils.max(oldGrowthFloor, oldBefore.multiply(factor));
+                    double factor = Math.max(SerialGCOptions.SerialGCOldGrowthFactor.getValue(), 1.0);
+                    oldGrowthFloor = UnsignedUtils.max(oldGrowthFloor, UnsignedUtils.fromDouble(UnsignedUtils.toDouble(oldBefore) * factor));
                 }
                 oldGrowthCollectionRequested = false;
             }
