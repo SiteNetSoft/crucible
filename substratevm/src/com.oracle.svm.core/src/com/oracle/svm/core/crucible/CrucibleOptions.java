@@ -301,6 +301,14 @@ public final class CrucibleOptions {
     @Option(help = "Compiler options for the methods the run spent its time in only, as Name=value:Name=value. For trying a setting out.", type = OptionType.Debug)//
     public static final HostedOptionKey<String> CrucibleHotMethodOptions = new HostedOptionKey<>("");
 
+    @Option(help = "Share of the recorded work that the warm methods add up to at most: the methods that ran but did the least, " +
+                    "neither cold nor hot, compiled with -H:CrucibleWarmMethodOptions; 0 leaves every such method at the full settings.", type = OptionType.User)//
+    public static final HostedOptionKey<Double> CrucibleWarmMaximumWorkShare = new HostedOptionKey<>(0.01);
+
+    @Option(help = "Compiler options for warm methods only, as Name=value:Name=value. The default gives them the community edition's inlining budget " +
+                    "of 450 graph nodes, where every other method of a profiled image gets 3250.", type = OptionType.User)//
+    public static final HostedOptionKey<String> CrucibleWarmMethodOptions = new HostedOptionKey<>("TypicalGraphSize=450");
+
     @Option(help = "Split the iteration range of a hot counted loop so that its middle part runs without the checks " +
                     "the profile saw almost never fail.", type = OptionType.User)//
     public static final HostedOptionKey<Boolean> CrucibleLoopRangeSplit = new HostedOptionKey<>(true);

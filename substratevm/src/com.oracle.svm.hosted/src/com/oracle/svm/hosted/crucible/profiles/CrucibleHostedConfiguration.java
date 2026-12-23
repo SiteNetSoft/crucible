@@ -87,6 +87,8 @@ public final class CrucibleHostedConfiguration extends HostedConfiguration {
      * asked for more than once.
      */
     public static final Set<HostedMethod> COLD_METHODS_FOR_SIZE = ConcurrentHashMap.newKeySet();
+    /** Warm methods compiled with the settings of {@code -H:CrucibleWarmMethodOptions}. */
+    public static final Set<HostedMethod> WARM_METHODS = ConcurrentHashMap.newKeySet();
 
     @Override
     public CompileQueue createCompileQueue(DebugContext debug, FeatureHandler featureHandler, HostedUniverse hostedUniverse, RuntimeConfiguration runtimeConfiguration, boolean deoptimizeAll) {
@@ -180,7 +182,13 @@ public final class CrucibleHostedConfiguration extends HostedConfiguration {
                     return new OptionValues(super.getCustomizedOptions(method, methodDebug), coldMethodOptions());
                 }
                 if (!isHot(method)) {
-                    return super.getCustomizedOptions(method, methodDebug);
+                    OptionValues regular = super.getCustomizedOptions(method, methodDebug);
+                    EconomicMap<OptionKey<?>, Object> warm = warmMethodOptions();
+                    if (!warm.isEmpty() && CruciblePolicyFactory.isWarm(method)) {
+                        WARM_METHODS.add(method);
+                        return new OptionValues(regular, warm);
+                    }
+                    return regular;
                 }
                 OptionValues options = methodDebug.getOptions();
                 if (omitPriorityInliningTuning()) {
@@ -248,6 +256,26 @@ public final class CrucibleHostedConfiguration extends HostedConfiguration {
                 OptionsParser.parseOptions(settings, parsed, OptionsParser.getOptionsLoader());
             }
             hotMethodOptions = parsed;
+        }
+        return parsed;
+    }
+
+    private static volatile EconomicMap<OptionKey<?>, Object> warmMethodOptions;
+
+    /** The settings of {@code -H:CrucibleWarmMethodOptions=Name=value:Name=value}, parsed once. */
+    private static EconomicMap<OptionKey<?>, Object> warmMethodOptions() {
+        EconomicMap<OptionKey<?>, Object> parsed = warmMethodOptions;
+        if (parsed == null) {
+            parsed = OptionValues.newOptionMap();
+            String spec = CrucibleOptions.CrucibleWarmMethodOptions.getValue();
+            if (!spec.isEmpty()) {
+                EconomicMap<String, String> settings = EconomicMap.create();
+                for (String setting : spec.split(":")) {
+                    OptionsParser.parseOptionSettingTo(setting.trim(), settings);
+                }
+                OptionsParser.parseOptions(settings, parsed, OptionsParser.getOptionsLoader());
+            }
+            warmMethodOptions = parsed;
         }
         return parsed;
     }

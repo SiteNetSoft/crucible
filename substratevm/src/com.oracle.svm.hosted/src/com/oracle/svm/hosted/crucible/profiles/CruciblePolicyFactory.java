@@ -352,6 +352,30 @@ public final class CruciblePolicyFactory extends SubstratePolicyFactory {
         return tree == null || !tree.isSampled() || tree.inclusiveShare(hosted) < CrucibleOptions.CrucibleHotContextShare.getValue();
     }
 
+    /**
+     * Warm is what ran but did little of the work: entered more often than a cold method, under no
+     * sampled stack, and in the tail of the least-working methods that add up to
+     * {@code -H:CrucibleWarmMaximumWorkShare} of the recorded work, both by its own compilation and
+     * wherever the recording image inlined it. The methods entered 31 to 100,000 times take 2.6 and
+     * 1.6 times the code of Oracle GraalVM's profiled images, where cold methods take 1.2, because
+     * the inliner spends its full budget in them. The runtime's own code is left out, as in
+     * {@link #isCold}.
+     */
+    static boolean isWarm(ResolvedJavaMethod method) {
+        double maximumShare = CrucibleOptions.CrucibleWarmMaximumWorkShare.getValue();
+        if (maximumShare <= 0 || !(PGOProfilesLookup.singletonOrNull() instanceof CrucibleProfilesLookup profiles) || !(method instanceof HostedMethod hosted)) {
+            return false;
+        }
+        if (hosted.getDeclaringClass().toJavaName().startsWith("com.oracle.svm.") || UninterruptibleAnnotationUtils.isUninterruptible(hosted)) {
+            return false;
+        }
+        if (!profiles.inWorkTail(hosted, maximumShare)) {
+            return false;
+        }
+        CrucibleCallTree tree = CrucibleProfileFeature.callTree(null);
+        return tree == null || !tree.isSampled() || tree.inclusiveShare(hosted) < CrucibleOptions.CrucibleHotContextShare.getValue();
+    }
+
     @Override
     public SubstrateInlinerPolicy createInlinerPolicy(OptionValues options) {
         return new ColdAwarePolicy();
