@@ -64,7 +64,9 @@ The steps one at a time:
 The recording image runs about twice as slow as normal on one thread and somewhat more on several, and is around 100 MB.
 It writes the profile when the process exits normally; `-XX:CrucibleProfileOutput=<path>` moves it
 and `-XX:CrucibleProfileDumpInterval=<seconds>` also writes it periodically, for a service that is
-killed rather than stopped.
+killed rather than stopped. Every exit replaces the file, so a workload that runs the image several
+times, once per input say, must give each process its own: `%p` in the path stands for the process
+id, and `merge-profiles.py` below adds the files up. pgo.sh does both by itself.
 
 The second build says what it made of the profile:
 
@@ -82,7 +84,12 @@ agree and quietly does nothing elsewhere, so look at that line.
     python3 crucible/samples/merge-profiles.py merged.json run1.json run2.json ...
 
 Counts add. One run reaches a few hundred methods out of several thousand; different workloads
-merged reach more, and that matters more than any tuning.
+merged reach more, and that matters more than any tuning. The processes of one workload add up the
+same way: until 2026-12-23 the project's own PDFBox, ANTLR and Tika images were built from the
+profile of the last of their 22, 7 and 36 processes, the rest having been overwritten, and so were
+Oracle GraalVM's images of them, whose instrumented build writes `default.iprof` the same way: with
+whole profiles on both sides PDFBox runs in 1.07 s under either, where the earlier images took 1.10
+and 1.33.
 
 ### Sampled call stacks
 

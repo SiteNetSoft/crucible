@@ -84,7 +84,7 @@ public final class CrucibleProfileWriter {
             return;
         }
         CrucibleProfileRuntime rt = CrucibleProfileRuntime.singleton();
-        Path path = Path.of(CrucibleOptions.CrucibleProfileOutput.getValue());
+        Path path = Path.of(outputPath());
         /*
          * Written to a temporary file and moved into place, so a periodic write interrupted by a
          * kill cannot leave a half-written profile where a complete one used to be.
@@ -99,6 +99,17 @@ public final class CrucibleProfileWriter {
         } catch (IOException e) {
             Log.log().string("CrucibleVM: could not write profile to ").string(path.toString()).string(": ").string(e.toString()).newline();
         }
+    }
+
+    /**
+     * The output path, with {@code %p} standing for the process id: a workload that runs the image
+     * once per input would otherwise leave the profile of its last process only, every exit
+     * replacing the file. PDFBox run on twenty documents, ANTLR on seven grammars and Tika on
+     * thirty-six files were profiled that way until 2026-12-23.
+     */
+    private static String outputPath() {
+        String value = CrucibleOptions.CrucibleProfileOutput.getValue();
+        return value.contains("%p") ? value.replace("%p", Long.toString(ProcessHandle.current().pid())) : value;
     }
 
     /**

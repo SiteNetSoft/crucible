@@ -55,7 +55,8 @@ public final class CrucibleOptions {
         }
     };
 
-    @Option(help = "Path of the profile written by an instrumented image at exit.", type = OptionType.User)//
+    @Option(help = "Path of the profile written by an instrumented image at exit; %p in it stands for the process id, so that a workload " +
+                    "that runs the image several times keeps every profile, to be merged with crucible/samples/merge-profiles.py.", type = OptionType.User)//
     public static final RuntimeOptionKey<String> CrucibleProfileOutput = new RuntimeOptionKey<>("crucible-profile.json");
 
     @Option(help = "Seconds between periodic profile writes in an instrumented image; 0 writes only at exit. " +

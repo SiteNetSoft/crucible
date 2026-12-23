@@ -2,8 +2,9 @@
 """Adds sampled call stacks from a JFR recording to a CrucibleVM profile.
 
     jfr print --json --stack-depth 64 --events jdk.ExecutionSample recording.jfr > samples.json
-    jfr-to-samples.py profile.json samples.json profile-with-samples.json
+    jfr-to-samples.py profile.json samples.json [more-samples.json ...] profile-with-samples.json
 
+Several sample files, one per process of a workload that ran the image several times, are added up.
 Without --stack-depth, jfr print keeps five frames of each stack, too few to tell callers apart.
 The recording can come from any native image of the same program built with
     --enable-monitoring=jfr -H:+SignalHandlerBasedExecutionSampler
@@ -60,19 +61,20 @@ def events_of(path, chunk=1 << 20):
 
 
 def main():
-    if len(sys.argv) != 4:
+    if len(sys.argv) < 4:
         sys.exit(__doc__)
     profile = json.load(open(sys.argv[1]))
     stacks = collections.Counter()
-    for event in events_of(sys.argv[2]):
-        frames = (event["values"].get("stackTrace") or {}).get("frames") or []
-        if frames:
-            # JFR lists the innermost frame first; the profile wants the outermost first.
-            stacks[tuple(frame_id(f) for f in reversed(frames))] += 1
+    for samples in sys.argv[2:-1]:
+        for event in events_of(samples):
+            frames = (event["values"].get("stackTrace") or {}).get("frames") or []
+            if frames:
+                # JFR lists the innermost frame first; the profile wants the outermost first.
+                stacks[tuple(frame_id(f) for f in reversed(frames))] += 1
     profile["samples"] = [{"stack": list(stack), "count": count} for stack, count in stacks.most_common()]
     if "sampledStacks" not in profile.get("categories", []):
         profile.setdefault("categories", []).append("sampledStacks")
-    json.dump(profile, open(sys.argv[3], "w"))
+    json.dump(profile, open(sys.argv[-1], "w"))
     print("%d samples in %d distinct stacks" % (sum(stacks.values()), len(stacks)))
 
 
