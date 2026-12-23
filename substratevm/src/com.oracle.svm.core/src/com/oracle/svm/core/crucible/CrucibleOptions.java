@@ -199,10 +199,11 @@ public final class CrucibleOptions {
     @Option(help = "Share of the sampled time a method and what it calls need for its calls to be resolved context by context.", type = OptionType.Expert)//
     public static final HostedOptionKey<Double> CrucibleHotContextShare = new HostedOptionKey<>(0.01);
 
-    @Option(help = "A method entered at most this often, doing next to none of the recorded work, and under too few of the sampled stacks to have its calls resolved context by context, is compiled as cold.", type = OptionType.Expert)//
+    @Option(help = "A method entered at most this often in each process of the recorded workload, doing next to none of the recorded work, " +
+                    "and under too few of the sampled stacks to have its calls resolved context by context, is compiled as cold.", type = OptionType.Expert)//
     public static final HostedOptionKey<Integer> CrucibleColdMaximumCalls = new HostedOptionKey<>(30);
 
-    @Option(help = "In the runtime itself, which starts threads and takes locks as often as the program asks, a method entered more often than this is not cold.", type = OptionType.Expert)//
+    @Option(help = "In the runtime itself, which starts threads and takes locks as often as the program asks, a method entered more often than this in each process of the recorded workload is not cold.", type = OptionType.Expert)//
     public static final HostedOptionKey<Integer> CrucibleColdMaximumCallsInRuntime = new HostedOptionKey<>(3);
 
     @Option(help = "Call the statically linked zlib directly from java.util.zip's Inflater, Deflater, CRC32 and Adler32 on the arrays' memory, instead of through JNI, " +

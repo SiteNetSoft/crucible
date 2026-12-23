@@ -146,7 +146,9 @@ public final class CrucibleProfileParser {
             }
             lockedTypes = List.copyOf(lockedTypes);
         }
-        return new CrucibleProfile(version, p, List.copyOf(categories), List.copyOf(methods), List.copyOf(samples), lockedTypes);
+        /* The processes whose profiles were merged into this one; a recording image writes 1, an older profile says nothing. */
+        int runs = (int) asLong(map.getOrDefault("runs", Long.valueOf(1)), "runs");
+        return new CrucibleProfile(version, p, List.copyOf(categories), List.copyOf(methods), List.copyOf(samples), lockedTypes, Math.max(1, runs));
     }
 
     @SuppressWarnings("unchecked")

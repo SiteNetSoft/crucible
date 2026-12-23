@@ -9,7 +9,8 @@ application actually does. Merging the profiles of several runs, or of several w
 that coverage, which matters more for how much profile reaches the compiler than any tuning of the
 pipeline does.
 
-Counts add. Conditional successors and observed types are matched on their identity: a conditional
+Counts add, and so do the numbers of processes the inputs came from ("runs", 1 for a recording's
+own profile): the cold rule's call thresholds are per process. Conditional successors and observed types are matched on their identity: a conditional
 by calling context and bytecode index, a successor within it by its own bytecode index, a type by
 name. Sites seen in only one input survive untouched.
 """
@@ -50,12 +51,14 @@ def main(out_path, in_paths):
     producer = None
     locked = set()
     locked_known = True
+    runs = 0
     for path in in_paths:
         profile = load(path)
         # A type locked in any of the runs was locked; a run that did not record that leaves it unknown.
         locked_known = locked_known and "lockedTypes" in profile
         locked.update(profile.get("lockedTypes", []))
         producer = producer or profile["producer"]
+        runs += profile.get("runs", 1)
         for category in profile.get("categories", []):
             if category not in categories:
                 categories.append(category)
@@ -95,6 +98,7 @@ def main(out_path, in_paths):
         out_methods.append(out)
 
     merged = {"schemaVersion": SCHEMA,
+              "runs": runs,
               "producer": {"tool": "CrucibleVM", "graalBase": producer["graalBase"],
                            "imageBuildId": producer["imageBuildId"]},
               "categories": categories,

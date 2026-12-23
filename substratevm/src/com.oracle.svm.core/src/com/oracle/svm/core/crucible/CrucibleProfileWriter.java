@@ -250,6 +250,7 @@ public final class CrucibleProfileWriter {
 
         out.append("{\n");
         out.append("  \"schemaVersion\": 3,\n");
+        out.append("  \"runs\": 1,\n");
         out.append("  \"producer\": { \"tool\": \"CrucibleVM\", \"graalBase\": \"").append(CrucibleProfileRuntime.GRAAL_BASE)
                         .append("\", \"imageBuildId\": \"").append(escape(imageBuildId)).append("\" },\n");
         out.append("  \"categories\": [\"methodCounts\", \"conditionalProfiles\", \"virtualInvokeProfiles\", \"instanceOfProfiles\"],\n");

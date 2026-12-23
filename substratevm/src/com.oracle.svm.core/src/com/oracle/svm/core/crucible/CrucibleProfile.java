@@ -30,7 +30,12 @@ import java.util.List;
  * In-memory form of a {@code schemaVersion} 3 profile, as produced by {@link CrucibleProfileWriter}
  * and consumed by the pass 2 profile lookup.
  */
-public record CrucibleProfile(int schemaVersion, Producer producer, List<String> categories, List<Method> methods, List<Sample> samples, List<String> lockedTypes) {
+public record CrucibleProfile(int schemaVersion, Producer producer, List<String> categories, List<Method> methods, List<Sample> samples, List<String> lockedTypes, int runs) {
+
+    /** A profile of one process, or of several whose profiles were merged without the count. */
+    public CrucibleProfile(int schemaVersion, Producer producer, List<String> categories, List<Method> methods, List<Sample> samples, List<String> lockedTypes) {
+        this(schemaVersion, producer, categories, methods, samples, lockedTypes, 1);
+    }
 
     /** A profile from an image that did not record which types it locked. */
     public CrucibleProfile(int schemaVersion, Producer producer, List<String> categories, List<Method> methods, List<Sample> samples) {

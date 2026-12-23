@@ -63,6 +63,7 @@ public class CrucibleProfileWriterTest {
         String expected = String.join("\n",
                         "{",
                         "  \"schemaVersion\": 3,",
+                        "  \"runs\": 1,",
                         "  \"producer\": { \"tool\": \"CrucibleVM\", \"graalBase\": \"vm-25.3.4.1\", \"imageBuildId\": \"build-1\" },",
                         "  \"categories\": [\"methodCounts\", \"conditionalProfiles\", \"virtualInvokeProfiles\", \"instanceOfProfiles\"],",
                         "  \"methods\": [",

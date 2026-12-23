@@ -331,7 +331,14 @@ public final class CruciblePolicyFactory extends SubstratePolicyFactory {
              */
             return !UninterruptibleAnnotationUtils.isUninterruptible(hosted) && !profiles.ranAnywhere(hosted);
         }
-        if (calls > CrucibleOptions.CrucibleColdMaximumCalls.getValue() || profiles.workShare(hosted) >= CrucibleOptions.CrucibleColdMaximumWorkShare.getValue()) {
+        /*
+         * The thresholds are per process: a profile merged from the processes of a workload that
+         * runs the image once per input counts a class initializer once per process, and Tika's
+         * thirty-six took COSName's initializer, 589 constants, over the thirty calls and to
+         * 138 KB of code where its cold form takes 51.
+         */
+        long runs = profiles.runs();
+        if (calls > CrucibleOptions.CrucibleColdMaximumCalls.getValue() * runs || profiles.workShare(hosted) >= CrucibleOptions.CrucibleColdMaximumWorkShare.getValue()) {
             return false;
         }
         /*
@@ -340,7 +347,7 @@ public final class CruciblePolicyFactory extends SubstratePolicyFactory {
          * a few dozen times in a recording, and compiling it cold cost 5% of a benchmark that starts
          * a thread for every philosopher in every iteration.
          */
-        if (calls > CrucibleOptions.CrucibleColdMaximumCallsInRuntime.getValue() && hosted.getDeclaringClass().toJavaName().startsWith("com.oracle.svm.")) {
+        if (calls > CrucibleOptions.CrucibleColdMaximumCallsInRuntime.getValue() * runs && hosted.getDeclaringClass().toJavaName().startsWith("com.oracle.svm.")) {
             return false;
         }
         /*

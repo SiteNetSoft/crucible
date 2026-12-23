@@ -133,6 +133,16 @@ public class CrucibleProfileParserTest {
     }
 
     @Test
+    public void countsTheProcessesAProfileAddsUp() throws IOException {
+        String one = "{ \"schemaVersion\": 3, \"producer\": { \"tool\": \"CrucibleVM\", \"graalBase\": \"b\", \"imageBuildId\": \"x\" }, " +
+                        "\"categories\": [], \"methods\": [] }";
+        Assert.assertEquals(1, CrucibleProfileParser.parse(new StringReader(one)).runs());
+        String merged = "{ \"schemaVersion\": 3, \"runs\": 36, \"producer\": { \"tool\": \"CrucibleVM\", \"graalBase\": \"b\", \"imageBuildId\": \"x\" }, " +
+                        "\"categories\": [], \"methods\": [] }";
+        Assert.assertEquals(36, CrucibleProfileParser.parse(new StringReader(merged)).runs());
+    }
+
+    @Test
     public void unescapesStrings() throws IOException {
         String json = "{ \"schemaVersion\": 3, \"producer\": { \"tool\": \"CrucibleVM\", \"graalBase\": \"b\", \"imageBuildId\": \"x\" }, " +
                         "\"categories\": [], \"methods\": [ { \"id\": \"LA\\\\B;.q(\\\"x\\\")V\", \"calls\": 1 } ] }";
