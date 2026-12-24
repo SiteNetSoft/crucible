@@ -214,6 +214,21 @@ public final class CrucibleOptions {
     @Option(help = "Largest callee, in bytes of bytecode, that a cold method still inlines; 0 inlines only what must be.", type = OptionType.Expert)//
     public static final HostedOptionKey<Integer> CrucibleColdInlineMaximumBytecodes = new HostedOptionKey<>(0);
 
+    @Option(help = "A call site the recording reached fewer times than this share of all its calls (the method's entries times the site's frequency in it) " +
+                    "inlines only callees up to -H:CrucibleLukewarmInlineMaximumBytecodes: a wrapper entered a few thousand times keeps a call to the worker " +
+                    "it shares with the rest of the program. 0 inlines at every site by the budget alone.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Double> CrucibleLukewarmSiteShare = new HostedOptionKey<>(0.00001);
+
+    @Option(help = "Largest callee, in bytes of bytecode, that a call site below -H:CrucibleLukewarmSiteShare still inlines.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Integer> CrucibleLukewarmInlineMaximumBytecodes = new HostedOptionKey<>(30);
+    @Option(help = "A call site that accounts for at least this share of its callee's recorded calls inlines the callee whatever the site's own count: " +
+                    "a method entered thirty-six times that calls the loop over the whole data set is where that loop belongs, with its closure known. " +
+                    "0 asks only -H:CrucibleLukewarmSiteShare.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Double> CrucibleLukewarmCalleeShare = new HostedOptionKey<>(0.01);
+
+    @Option(help = "Print every inline refused at a call site the recording seldom reached: the method, the callee and the counts.", type = OptionType.Debug)//
+    public static final HostedOptionKey<Boolean> CrucibleLukewarmTrace = new HostedOptionKey<>(false);
+
     @Option(help = "Below -O3, compile the methods the run spent its time in with the inliner settings of -O3.", type = OptionType.User)//
     public static final HostedOptionKey<Boolean> CrucibleHotMethodsAtFullSettings = new HostedOptionKey<>(true);
 

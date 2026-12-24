@@ -217,6 +217,11 @@ public final class CrucibleProfilesLookup implements PGOProfilesLookup {
         return count == null ? -1 : (double) count / totalCalls;
     }
 
+    /** All recorded method entries, the denominator of {@link #selfTimeShare}; 0 without counts. */
+    public long totalCalls() {
+        return callCounts == null ? 0 : totalCalls;
+    }
+
     /** Position of this method in the order the run first entered methods, or 0 if never seen. */
     public int firstCallOrder(HostedMethod method) {
         Integer order = firstCallOrder == null ? null : firstCallOrder.get(ProfileKey.methodId(method));

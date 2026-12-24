@@ -87,6 +87,8 @@ public final class CruciblePolicyFactory extends SubstratePolicyFactory {
 
     /** Callees a cold method was not allowed to look into at all. */
     public static final AtomicLong COLD_EXPANSIONS_REFUSED = new AtomicLong();
+    /** Inlines refused because the recording seldom reached the call site, whatever its method. */
+    public static final AtomicLong LUKEWARM_INLINES_REFUSED = new AtomicLong();
 
     @Override
     public Expander.Policy createExpanderPolicy(OptionValues options, HighTierContext context) {
@@ -297,6 +299,10 @@ public final class CruciblePolicyFactory extends SubstratePolicyFactory {
 
         @Override
         public boolean shouldExpand(CutoffNode node) {
+            if (isLukewarmSite(node)) {
+                LUKEWARM_INLINES_REFUSED.incrementAndGet();
+                return false;
+            }
             if (!node.isForceInlined() && isCold(node.callTree().root().getReadonlySubgraph().method()) &&
                             node.targetMethod().getCodeSize() > CrucibleOptions.CrucibleColdInlineMaximumBytecodes.getValue()) {
                 COLD_EXPANSIONS_REFUSED.incrementAndGet();
@@ -374,6 +380,54 @@ public final class CruciblePolicyFactory extends SubstratePolicyFactory {
         }
         CrucibleCallTree tree = CrucibleProfileFeature.callTree(null);
         return tree == null || !tree.isSampled() || tree.inclusiveShare(hosted) < CrucibleOptions.CrucibleHotContextShare.getValue();
+    }
+
+    /**
+     * Whether the recording seldom reached this call site, so that inlining a sizeable callee
+     * here buys nothing. The inliner marks whole clusters by cost and benefit before it asks the
+     * policy about their top, so this is asked at expansion, where the cold rule is: a callee the
+     * root never looks into stays a call. A small root has the whole static budget to spend, and the
+     * program's most called workers went into ConcurrentHashMap.put and putIfAbsent at 4.4 KB
+     * each, where Oracle GraalVM's images keep 44 bytes and a call. A site's count is the
+     * root's entries times the site's frequency in the root, which compounds down the tree,
+     * so a lukewarm method's hot loop still inlines what it calls.
+     */
+    static boolean isLukewarmSite(CallTreeNode node) {
+        double share = CrucibleOptions.CrucibleLukewarmSiteShare.getValue();
+        if (share <= 0 || node.isForceInlined() || !(PGOProfilesLookup.singletonOrNull() instanceof CrucibleProfilesLookup profiles)) {
+            return false;
+        }
+        if (node.targetMethod() == null || node.targetMethod().getCodeSize() <= CrucibleOptions.CrucibleLukewarmInlineMaximumBytecodes.getValue()) {
+            return false;
+        }
+        if (!(node.callTree().root().getReadonlySubgraph().method() instanceof HostedMethod root) || root.getDeclaringClass().toJavaName().startsWith("com.oracle.svm.")) {
+            return false;
+        }
+        long rootCalls = profiles.getCallCountOrZero(root);
+        long totalCalls = profiles.totalCalls();
+        if (rootCalls == 0 || totalCalls == 0) {
+            return false;
+        }
+        double entries = rootCalls * node.getUncappedFrequency();
+        if (entries >= share * totalCalls) {
+            return false;
+        }
+        /*
+         * A method entered a few times that calls the loop over the whole data set (classify calling
+         * groupBy in scala-kmeans) is where that loop belongs: inlined there, the closure it applies is
+         * a constant. Such a callee has few recorded calls and this site is a large share of them; a
+         * worker shared with the whole program (putVal) has millions, and a wrapper's share is tiny.
+         */
+        long calleeCalls = node.targetMethod() instanceof HostedMethod callee ? profiles.getCallCountOrZero(callee) : 0;
+        if (calleeCalls > 0 && entries >= CrucibleOptions.CrucibleLukewarmCalleeShare.getValue() * calleeCalls) {
+            return false;
+        }
+        if (CrucibleOptions.CrucibleLukewarmTrace.getValue()) {
+            System.out.printf("Crucible: lukewarm site in %s: %s (%d bytecodes, cost %s, %d calls) entered %d x %.3g (%.2f clamped) of %d%n", root.format("%H.%n"), node.targetMethod().format("%H.%n"),
+                            node.targetMethod().getCodeSize(), node.getCostBenefit() == null ? "?" : String.valueOf(node.getCostBenefit().getCost()), calleeCalls, rootCalls, node.getUncappedFrequency(), node.getFrequency(),
+                            totalCalls);
+        }
+        return true;
     }
 
     @Override

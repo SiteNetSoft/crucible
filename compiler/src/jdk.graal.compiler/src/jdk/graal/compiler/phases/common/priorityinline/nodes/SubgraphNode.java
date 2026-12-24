@@ -128,8 +128,10 @@ public class SubgraphNode extends ParentNode {
                 }
                 FixedNode childInvokeNode = childInvoke.asFixedNode();
                 if (childInvokeNode.isAlive()) {
-                    double childFrequency = getInitialFrequency(cfg.blockFor(childInvokeNode)) * getFrequency();
+                    HIRBlock childBlock = cfg.blockFor(childInvokeNode);
+                    double childFrequency = getInitialFrequency(childBlock) * getFrequency();
                     CallTreeNode child = callTree().createChild(this, childInvoke, childFrequency);
+                    child.setUncappedFrequency(childBlock.getRelativeFrequency() * getUncappedFrequency());
                     assert !child.invoke().callTarget().arguments().contains(null) : child.invoke().callTarget().arguments();
                     addChild(child);
                 } else {

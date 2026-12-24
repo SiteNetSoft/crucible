@@ -361,7 +361,8 @@ public final class CrucibleProfileFeature implements InternalFeature {
             }
             System.out.println("Crucible: cold-method inlining -- " + CruciblePolicyFactory.COLD_INLINES_SUPPRESSED.get() + " decisions changed, " +
                             CruciblePolicyFactory.COLD_EXPANSIONS_REFUSED.get() + " callees never looked into, " +
-                            CruciblePolicyFactory.COLD_INLINES_ALREADY_DECLINED.get() + " the inliner declined anyway.");
+                            CruciblePolicyFactory.COLD_INLINES_ALREADY_DECLINED.get() + " the inliner declined anyway; " +
+                            CruciblePolicyFactory.LUKEWARM_INLINES_REFUSED.get() + " refused at sites the recording seldom reached.");
             System.out.println("Crucible: type guard saw " + CrucibleTypeGuardPhase.SITES_SEEN.get() + " indirect sites, " +
                             CrucibleTypeGuardPhase.SITES_PROFILED.get() + " profiled, " + CrucibleTypeGuardPhase.SITES_GUARDED.get() + " guarded before inlining, " +
                             CrucibleTypeGuardPhase.TARGETS_NOT_REACHABLE.get() + " targets skipped as unreachable.");

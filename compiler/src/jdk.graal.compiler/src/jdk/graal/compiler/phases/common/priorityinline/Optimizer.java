@@ -228,6 +228,7 @@ public class Optimizer {
             if (node instanceof Invoke) {
                 double frequency = InliningMath.restrictFrequency(newCFG.blockFor(node).getRelativeFrequency());
                 CallTreeNode newChild = callTree.createChild(root, (Invoke) node, frequency);
+                newChild.setUncappedFrequency(newCFG.blockFor(node).getRelativeFrequency());
                 root.addChild(newChild);
                 if (newChild instanceof InlineCacheNode) {
                     callTree.restoreSubtreeInvariants(newChild, true);
@@ -243,6 +244,10 @@ public class Optimizer {
                 if (Math.abs(1.0 - factor) > FREQUENCY_UPDATE_THRESHOLD) {
                     topLevelChild.setFrequency(Math.max(0.01, topLevelChild.getFrequency()));
                     topLevelChild.adjustSubtreeFrequency(factor);
+                }
+                double newUncappedFrequency = newCFG.blockFor(invoke.asNode()).getRelativeFrequency();
+                if (Math.abs(1.0 - newUncappedFrequency / Math.max(ControlFlowGraph.MIN_RELATIVE_FREQUENCY, topLevelChild.getUncappedFrequency())) > FREQUENCY_UPDATE_THRESHOLD) {
+                    topLevelChild.setUncappedFrequency(newUncappedFrequency);
                 }
                 callTree.restoreSubtreeInvariants(topLevelChild, false);
             }
