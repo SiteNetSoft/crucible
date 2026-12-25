@@ -217,6 +217,11 @@ public final class CrucibleProfilesLookup implements PGOProfilesLookup {
         return count == null ? -1 : (double) count / totalCalls;
     }
 
+    /** All recorded method entries, the denominator of {@link #selfTimeShare}; 0 without counts. */
+    public long totalCalls() {
+        return callCounts == null ? 0 : totalCalls;
+    }
+
     /** Position of this method in the order the run first entered methods, or 0 if never seen. */
     public int firstCallOrder(HostedMethod method) {
         Integer order = firstCallOrder == null ? null : firstCallOrder.get(ProfileKey.methodId(method));
@@ -337,6 +342,42 @@ public final class CrucibleProfilesLookup implements PGOProfilesLookup {
     private static boolean isPlatformCode(String methodId) {
         return methodId.startsWith("Ljava/") || methodId.startsWith("Ljavax/") || methodId.startsWith("Ljdk/") || methodId.startsWith("Lsun/") ||
                         methodId.startsWith("Lcom/sun/") || methodId.startsWith("Lcom/oracle/svm/") || methodId.startsWith("Lorg/graalvm/") || methodId.startsWith("Lcom/oracle/graal/");
+    }
+
+    private volatile long tailThreshold = -1;
+    private double tailThresholdShare;
+
+    /**
+     * Whether this method belongs to the tail of the least-working methods that together did less
+     * than the given share of the recorded work, by both its own compilation and wherever the
+     * recording image inlined it. A share of a method's own is no measure of its weight in a flat
+     * profile: a server spreads its work over thousands of methods that each did less than a
+     * ten-thousandth of it, so a rule by single shares takes most of its hot code for warm.
+     */
+    public boolean inWorkTail(HostedMethod method, double tailShare) {
+        if (totalWork <= 0 || tailShare <= 0) {
+            return false;
+        }
+        long threshold = tailThreshold;
+        if (threshold < 0 || tailThresholdShare != tailShare) {
+            long[] works = workByRoot.values().stream().mapToLong(Long::longValue).sorted().toArray();
+            long budget = (long) (totalWork * tailShare);
+            long sum = 0;
+            threshold = 0;
+            for (long work : works) {
+                if (sum + work > budget) {
+                    break;
+                }
+                sum += work;
+                threshold = work + 1;
+            }
+            tailThresholdShare = tailShare;
+            tailThreshold = threshold;
+        }
+        String id = ProfileKey.methodId(method);
+        Long own = workByRoot.get(id);
+        Long inclusive = workInclusive.get(id);
+        return (own == null ? 0 : own) < threshold && (inclusive == null ? 0 : inclusive) < threshold;
     }
 
     /** Share of all recorded work that happened in this method and what was inlined into it. */

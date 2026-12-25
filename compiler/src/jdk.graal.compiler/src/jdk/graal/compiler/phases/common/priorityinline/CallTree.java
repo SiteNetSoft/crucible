@@ -452,6 +452,7 @@ public class CallTree extends Graph {
         assert subGraph != null;
         SubgraphNode subgraphNode = add(new SubgraphNode(node.compilationRootPosition(), invoke, node.getFrequency(), subGraph, node.isMonomorphic(), targetMethod, node.getDispatchedType(),
                         node.getOriginalDispatchedType(), node.getBenefits(), intrinsicGraph != null));
+        subgraphNode.setUncappedFrequency(node.getUncappedFrequency());
         subgraphNode.createImmediateChildren(node.parent());
 
         // Update expansion counts.
@@ -504,6 +505,7 @@ public class CallTree extends Graph {
             if (directTarget != null) {
                 ResolvedJavaType resolvedDispatchedType = directTarget.dispatchedType();
                 CallTreeNode direct = createDirectChild(node.parent(), invoke, directTarget.targetMethod(), resolvedDispatchedType, null, true, node.getFrequency(), true);
+                direct.setUncappedFrequency(node.getUncappedFrequency());
                 copyDirectedInliningCallsites(node, direct);
                 incrementExpansionCount(node);
                 node.replaceAtPredecessor(direct);

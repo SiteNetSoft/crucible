@@ -214,6 +214,21 @@ public final class CrucibleOptions {
     @Option(help = "Largest callee, in bytes of bytecode, that a cold method still inlines; 0 inlines only what must be.", type = OptionType.Expert)//
     public static final HostedOptionKey<Integer> CrucibleColdInlineMaximumBytecodes = new HostedOptionKey<>(0);
 
+    @Option(help = "A call site the recording reached fewer times than this share of all its calls (the method's entries times the site's frequency in it) " +
+                    "inlines only callees up to -H:CrucibleLukewarmInlineMaximumBytecodes: a wrapper entered a few thousand times keeps a call to the worker " +
+                    "it shares with the rest of the program. 0 inlines at every site by the budget alone.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Double> CrucibleLukewarmSiteShare = new HostedOptionKey<>(0.00001);
+
+    @Option(help = "Largest callee, in bytes of bytecode, that a call site below -H:CrucibleLukewarmSiteShare still inlines.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Integer> CrucibleLukewarmInlineMaximumBytecodes = new HostedOptionKey<>(30);
+    @Option(help = "A call site that accounts for at least this share of its callee's recorded calls inlines the callee whatever the site's own count: " +
+                    "a method entered thirty-six times that calls the loop over the whole data set is where that loop belongs, with its closure known. " +
+                    "0 asks only -H:CrucibleLukewarmSiteShare.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Double> CrucibleLukewarmCalleeShare = new HostedOptionKey<>(0.01);
+
+    @Option(help = "Print every inline refused at a call site the recording seldom reached: the method, the callee and the counts.", type = OptionType.Debug)//
+    public static final HostedOptionKey<Boolean> CrucibleLukewarmTrace = new HostedOptionKey<>(false);
+
     @Option(help = "Below -O3, compile the methods the run spent its time in with the inliner settings of -O3.", type = OptionType.User)//
     public static final HostedOptionKey<Boolean> CrucibleHotMethodsAtFullSettings = new HostedOptionKey<>(true);
 
@@ -300,6 +315,14 @@ public final class CrucibleOptions {
 
     @Option(help = "Compiler options for the methods the run spent its time in only, as Name=value:Name=value. For trying a setting out.", type = OptionType.Debug)//
     public static final HostedOptionKey<String> CrucibleHotMethodOptions = new HostedOptionKey<>("");
+
+    @Option(help = "Share of the recorded work that the warm methods add up to at most: the methods that ran but did the least, " +
+                    "neither cold nor hot, compiled with -H:CrucibleWarmMethodOptions; 0 leaves every such method at the full settings.", type = OptionType.User)//
+    public static final HostedOptionKey<Double> CrucibleWarmMaximumWorkShare = new HostedOptionKey<>(0.01);
+
+    @Option(help = "Compiler options for warm methods only, as Name=value:Name=value. The default gives them the community edition's inlining budget " +
+                    "of 450 graph nodes, where every other method of a profiled image gets 3250.", type = OptionType.User)//
+    public static final HostedOptionKey<String> CrucibleWarmMethodOptions = new HostedOptionKey<>("TypicalGraphSize=450");
 
     @Option(help = "Split the iteration range of a hot counted loop so that its middle part runs without the checks " +
                     "the profile saw almost never fail.", type = OptionType.User)//

@@ -54,6 +54,7 @@ public abstract class CallTreeNode extends Node implements Comparable<CallTreeNo
     private final NodeSourcePosition compilationRootPosition;
     private Invoke invoke;
     private double frequency;
+    private double uncappedFrequency;
     private int cutoffCount;
     private int activeCutoffCount;
     private int deadendCount;
@@ -82,6 +83,7 @@ public abstract class CallTreeNode extends Node implements Comparable<CallTreeNo
         this.compilationRootPosition = compilationRootPosition;
         this.invoke = invoke;
         this.frequency = frequency;
+        this.uncappedFrequency = frequency;
         this.recursionDepth = UNINITIALIZED_RECURSION_DEPTH;
         this.nonInlinedDescendants = Collections.emptyList();
         this.costBenefitLastMissedUpdateEpoch = 1;
@@ -163,6 +165,31 @@ public abstract class CallTreeNode extends Node implements Comparable<CallTreeNo
 
     public void setFrequency(double frequency) {
         this.frequency = frequency;
+    }
+
+    /**
+     * The frequency of this call site relative to one entry of the compilation root, without the
+     * clamp to [0.01, 100] that {@link #getFrequency()} applies at every level of the tree. The
+     * clamped frequency steers the inliner's priorities; this one estimates how often a run enters
+     * the site: a site in a loop of a million iterations inside a method entered ten times is
+     * reached ten million times, where the clamped frequency says a thousand.
+     */
+    public double getUncappedFrequency() {
+        return uncappedFrequency;
+    }
+
+    /**
+     * Sets the uncapped frequency and scales the children's in proportion: an inline cache creates
+     * its children from the clamped frequency before its own uncapped frequency is known.
+     */
+    public void setUncappedFrequency(double newUncappedFrequency) {
+        double old = uncappedFrequency;
+        uncappedFrequency = newUncappedFrequency;
+        if (old > 0 && old != newUncappedFrequency && this instanceof ParentNode) {
+            for (CallTreeNode child : children()) {
+                child.setUncappedFrequency(child.getUncappedFrequency() * newUncappedFrequency / old);
+            }
+        }
     }
 
     public int cutoffCount() {

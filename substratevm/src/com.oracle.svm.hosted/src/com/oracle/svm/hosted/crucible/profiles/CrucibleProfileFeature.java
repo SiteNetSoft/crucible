@@ -321,6 +321,9 @@ public final class CrucibleProfileFeature implements InternalFeature {
             if (!CrucibleHostedConfiguration.COLD_METHODS_FOR_SIZE.isEmpty()) {
                 System.out.println("Crucible: " + CrucibleHostedConfiguration.COLD_METHODS_FOR_SIZE.size() + " cold methods compiled with the settings of -Os.");
             }
+            if (!CrucibleHostedConfiguration.WARM_METHODS.isEmpty()) {
+                System.out.println("Crucible: " + CrucibleHostedConfiguration.WARM_METHODS.size() + " warm methods compiled with the settings of -H:CrucibleWarmMethodOptions.");
+            }
             if (CrucibleHostedConfiguration.HOT_METHODS_AT_FULL_SETTINGS.get() > 0) {
                 System.out.println("Crucible: " + CrucibleHostedConfiguration.HOT_METHODS_AT_FULL_SETTINGS.get() + " hot methods compiled with the inliner settings of -O3.");
             }
@@ -358,7 +361,8 @@ public final class CrucibleProfileFeature implements InternalFeature {
             }
             System.out.println("Crucible: cold-method inlining -- " + CruciblePolicyFactory.COLD_INLINES_SUPPRESSED.get() + " decisions changed, " +
                             CruciblePolicyFactory.COLD_EXPANSIONS_REFUSED.get() + " callees never looked into, " +
-                            CruciblePolicyFactory.COLD_INLINES_ALREADY_DECLINED.get() + " the inliner declined anyway.");
+                            CruciblePolicyFactory.COLD_INLINES_ALREADY_DECLINED.get() + " the inliner declined anyway; " +
+                            CruciblePolicyFactory.LUKEWARM_INLINES_REFUSED.get() + " refused at sites the recording seldom reached.");
             System.out.println("Crucible: type guard saw " + CrucibleTypeGuardPhase.SITES_SEEN.get() + " indirect sites, " +
                             CrucibleTypeGuardPhase.SITES_PROFILED.get() + " profiled, " + CrucibleTypeGuardPhase.SITES_GUARDED.get() + " guarded before inlining, " +
                             CrucibleTypeGuardPhase.TARGETS_NOT_REACHABLE.get() + " targets skipped as unreachable.");
