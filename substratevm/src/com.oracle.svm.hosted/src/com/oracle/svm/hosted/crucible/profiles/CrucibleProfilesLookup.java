@@ -50,6 +50,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
 import jdk.graal.compiler.nodes.ProfileData.ProfileSource;
 import jdk.vm.ci.code.BytecodePosition;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 /**
  * Serves a parsed CrucibleVM profile to the image builder. Registering an instance as the
@@ -267,7 +268,18 @@ public final class CrucibleProfilesLookup implements PGOProfilesLookup {
      * optimized image, which inlines differently, may well compile it on its own and call it.
      */
     public boolean ranAnywhere(HostedMethod method) {
-        String id = ProfileKey.methodId(method);
+        return ranAnywhere(ProfileKey.methodId(method));
+    }
+
+    /**
+     * Whether the recording neither entered this method nor ran any code inlined from it: cold
+     * with certainty, before the hosted universe exists.
+     */
+    public boolean neverRan(ResolvedJavaMethod method) {
+        return !ranAnywhere(ProfileKey.methodId(method));
+    }
+
+    private boolean ranAnywhere(String id) {
         if (callCounts != null && callCounts.getOrDefault(id, 0L) > 0) {
             return true;
         }

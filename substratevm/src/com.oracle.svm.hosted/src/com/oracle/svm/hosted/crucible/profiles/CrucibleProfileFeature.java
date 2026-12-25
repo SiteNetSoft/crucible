@@ -321,6 +321,10 @@ public final class CrucibleProfileFeature implements InternalFeature {
             if (!CrucibleHostedConfiguration.COLD_METHODS_FOR_SIZE.isEmpty()) {
                 System.out.println("Crucible: " + CrucibleHostedConfiguration.COLD_METHODS_FOR_SIZE.size() + " cold methods compiled with the settings of -Os.");
             }
+            if (CrucibleThrowFactoryPhase.THROW_SITES_TO_FACTORIES.get() > 0) {
+                System.out.println("Crucible: " + CrucibleThrowFactoryPhase.THROW_SITES_TO_FACTORIES.get() + " throw sites in " + CrucibleThrowFactoryPhase.METHODS_WITH_THROW_FACTORIES.get() +
+                                " never-run methods build and throw their exception through a factory method.");
+            }
             if (!CrucibleHostedConfiguration.WARM_METHODS.isEmpty()) {
                 System.out.println("Crucible: " + CrucibleHostedConfiguration.WARM_METHODS.size() + " warm methods compiled with the settings of -H:CrucibleWarmMethodOptions.");
             }

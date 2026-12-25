@@ -214,6 +214,10 @@ public final class CrucibleOptions {
     @Option(help = "Largest callee, in bytes of bytecode, that a cold method still inlines; 0 inlines only what must be.", type = OptionType.Expert)//
     public static final HostedOptionKey<Integer> CrucibleColdInlineMaximumBytecodes = new HostedOptionKey<>(0);
 
+    @Option(help = "In a method the recording never ran, an exception that is built and thrown on the spot is built and thrown by one shared factory method per constructor instead: " +
+                    "the allocation, the constructor and the throw leave the method for a single call, as in Oracle GraalVM's images.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Boolean> CrucibleColdThrowFactories = new HostedOptionKey<>(true);
+
     @Option(help = "A call site the recording reached fewer times than this share of all its calls (the method's entries times the site's frequency in it) " +
                     "inlines only callees up to -H:CrucibleLukewarmInlineMaximumBytecodes: a wrapper entered a few thousand times keeps a call to the worker " +
                     "it shares with the rest of the program. 0 inlines at every site by the budget alone.", type = OptionType.Expert)//
