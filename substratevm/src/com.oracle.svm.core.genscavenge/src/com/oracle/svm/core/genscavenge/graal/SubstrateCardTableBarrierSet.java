@@ -27,15 +27,18 @@ package com.oracle.svm.core.genscavenge.graal;
 import org.graalvm.word.UnsignedWord;
 
 import com.oracle.svm.core.StaticFieldsSupport;
+import com.oracle.svm.core.crucible.CrucibleOptions;
 import com.oracle.svm.core.genscavenge.HeapParameters;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.LayoutEncoding;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
+import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.core.common.memory.BarrierType;
 import jdk.graal.compiler.core.common.type.IntegerStamp;
 import jdk.graal.compiler.debug.GraalError;
+import jdk.graal.compiler.nodes.CompressionNode;
 import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.gc.CardTableBarrierSet;
@@ -64,6 +67,27 @@ public class SubstrateCardTableBarrierSet extends CardTableBarrierSet {
             return arrayWriteBarrierType(storageKind);
         }
         return super.fieldWriteBarrierType(field, storageKind);
+    }
+
+    /**
+     * The remembered set exists to find the young objects an old object refers to. An object
+     * constant compiled into the image is in the image heap, which no collection moves or frees,
+     * so a store of one marks no card. Oracle GraalVM leaves these barriers out; with them, a
+     * method that fills a table with constants spent two instructions and an out-of-line call per
+     * store, a fifth of all the barriers in the images of twenty-one programs. Code compiled at
+     * run time may embed objects of the runtime heap, so the rule holds for the image build only.
+     */
+    @Override
+    protected boolean writeRequiresBarrier(FixedAccessNode node, ValueNode writtenValue) {
+        if (SubstrateUtil.HOSTED && CrucibleOptions.CrucibleBarrierFreeConstantStores.getValue() && isObjectConstant(writtenValue)) {
+            return false;
+        }
+        return super.writeRequiresBarrier(node, writtenValue);
+    }
+
+    private static boolean isObjectConstant(ValueNode writtenValue) {
+        ValueNode value = writtenValue instanceof CompressionNode compression ? compression.getValue() : writtenValue;
+        return value.isJavaConstant() && value.asJavaConstant().getJavaKind().isObject() && value.asJavaConstant().isNonNull();
     }
 
     /**
