@@ -116,6 +116,7 @@ import com.oracle.svm.hosted.code.CEntryPointGuestValue;
 import com.oracle.svm.hosted.code.InliningUtilities;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
 import com.oracle.svm.hosted.code.UninterruptibleAnnotationChecker;
+import com.oracle.svm.hosted.crucible.profiles.CrucibleThrowFactoryPhase;
 import com.oracle.svm.hosted.dynamicaccessinference.ConstantExpressionRegistry;
 import com.oracle.svm.hosted.dynamicaccessinference.StrictDynamicAccessInferenceFeature;
 import com.oracle.svm.hosted.fieldfolding.StaticFinalFieldFoldingPhase;
@@ -838,6 +839,7 @@ public class SVMHost extends HostVM {
             }
             UninterruptibleAnnotationChecker.checkAfterParsing(method, graph, bb.getConstantReflectionProvider());
 
+            CrucibleThrowFactoryPhase.apply(bb, method, graph);
             optimizeAfterParsing(bb, method, graph);
             /*
              * Do a complete Canonicalizer run once before graph encoding, to clean up any leftover
