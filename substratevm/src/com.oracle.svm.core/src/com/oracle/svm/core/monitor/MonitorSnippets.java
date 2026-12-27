@@ -39,6 +39,8 @@ import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.impl.BarrieredAccess;
 
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.crucible.CrucibleColdCode;
+import com.oracle.svm.core.crucible.CrucibleOptions;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.graal.snippets.SubstrateTemplates;
 import com.oracle.svm.core.hub.DynamicHub;
@@ -288,9 +290,15 @@ public class MonitorSnippets extends SubstrateTemplates implements Snippets {
              * methods: value numbering of these nodes would lead to additional values live at
              * deoptimization entry points. Since peak performance is not critical in deoptimization
              * target methods, we do not use fast paths at all for these methods.
+             *
+             * A method the profile never saw run has no fast path worth its size: inlined at
+             * every exit of a synchronized method, the unlock sequence made such methods up to
+             * three times the size of a call per exit, and the methods with a monitor held a
+             * third of the code a profiled image has over Oracle GraalVM's.
              */
             return SubstrateOptions.UseMonitorFastPath.getValue() &&
-                            !((SharedMethod) node.graph().method()).isDeoptTarget();
+                            !((SharedMethod) node.graph().method()).isDeoptTarget() &&
+                            !(CrucibleOptions.CrucibleColdMonitorCalls.getValue() && CrucibleColdCode.isCold(node.graph().method()));
         }
 
         @Override

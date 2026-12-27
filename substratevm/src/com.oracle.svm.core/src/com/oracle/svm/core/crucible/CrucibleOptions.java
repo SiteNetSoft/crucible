@@ -510,6 +510,8 @@ public final class CrucibleOptions {
     @Option(help = "Compile the methods the profile never saw run with the settings of -Os, as a build at that level compiles every method.", type = OptionType.User)//
     public static final HostedOptionKey<Boolean> CrucibleColdOptimizeForSize = new HostedOptionKey<>(true);
 
+    @Option(help = "In the methods the profile never saw run, enter and leave monitors through a call instead of the fast path inlined at every exit of a synchronized method.", type = OptionType.User)//
+    public static final HostedOptionKey<Boolean> CrucibleColdMonitorCalls = new HostedOptionKey<>(true);
     @Option(help = "Leave out the write barrier of a store whose value is an object of the image heap, which no collection moves or frees.", type = OptionType.User)//
     public static final HostedOptionKey<Boolean> CrucibleBarrierFreeConstantStores = new HostedOptionKey<>(true);
 
