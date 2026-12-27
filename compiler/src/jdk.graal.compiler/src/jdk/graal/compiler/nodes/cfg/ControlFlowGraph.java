@@ -99,6 +99,10 @@ public final class ControlFlowGraph implements AbstractControlFlowGraph<HIRBlock
         public static final OptionKey<Boolean> DumpEndVersusExitLoopFrequencies = new OptionKey<>(false);
         @Option(help = "Scaling factor of frequency difference computed based on loop ends or exits", type = OptionType.Debug)
         public static final OptionKey<Double> LoopExitVsLoopEndFrequencyDiff = new OptionKey<>(1000D);
+        @Option(help = "Mark as frequent every block that runs at least this fraction as often as the compilation's most frequent block. " +
+                       "The scheduler copies a shared expression out of a frequent block onto its rare paths more readily, see " +
+                       "PartialRedundancySchedulePhase.Options.FrequentBlockSplitLoss. 0 marks no block.", type = OptionType.Expert)
+        public static final OptionKey<Double> FrequentBlockFraction = new OptionKey<>(0D);
         //@formatter:on
     }
 
@@ -949,6 +953,31 @@ public final class ControlFlowGraph implements AbstractControlFlowGraph<HIRBlock
             }
             if (isStubFastPathBlock(block)) {
                 markPredecessorPaths(block, visited);
+            }
+        }
+        markFrequentBlocks();
+    }
+
+    /**
+     * Marks the blocks that run most often, by {@link CFGOptions#FrequentBlockFraction}. The
+     * scheduler reads the mark: a value that a rarely taken path forces out of its register is
+     * otherwise stored at its definition, which can be inside the hottest loop when the rare paths
+     * that reload it share no dominator but that loop; BranchBench's loop stored three such values
+     * an iteration.
+     */
+    private void markFrequentBlocks() {
+        double fraction = CFGOptions.FrequentBlockFraction.getValue(graph.getOptions());
+        if (fraction <= 0) {
+            return;
+        }
+        double max = 0;
+        for (HIRBlock block : reversePostOrder) {
+            max = Math.max(max, block.getRelativeFrequency());
+        }
+        double threshold = fraction * max;
+        for (HIRBlock block : reversePostOrder) {
+            if (block.getRelativeFrequency() >= threshold) {
+                block.markFrequentBlock();
             }
         }
     }

@@ -36,9 +36,12 @@ import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.phases.MidTier;
 import jdk.graal.compiler.duplication.phases.DeDuplicationPhase;
 import jdk.graal.compiler.loop.phases.SimulationBasedLoopPeeling;
+import jdk.graal.compiler.nodes.cfg.ControlFlowGraph;
+import jdk.graal.compiler.nodes.loop.DefaultLoopPolicies;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionType;
+import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.common.priorityinline.PriorityInliningPhase;
 
 /** Build-time and run-time options of the CrucibleVM profiling pipeline. */
@@ -103,7 +106,11 @@ public final class CrucibleOptions {
      * from wherever they came.
      */
     public static void raiseLevel(EconomicMap<OptionKey<?>, Object> values, List<String> arguments) {
-        if (!(values.get(CrucibleProfile) instanceof String profile) || profile.isEmpty()) {
+        if (values.get(CrucibleProfile) instanceof String profile && !profile.isEmpty()) {
+            alignLoopHeadersAlike(values);
+            invertLoopsWithSeveralBackEdges(values);
+            copySharedExpressionsOntoRarePaths(values);
+        } else {
             trackPositionsForLibraryProfile(values);
         }
         leaveOutNewLoopTransformations(values);
@@ -140,6 +147,64 @@ public final class CrucibleOptions {
             if (!values.containsKey(key)) {
                 key.update(values, false);
             }
+        }
+    }
+
+    /**
+     * With a profile, aligns every loop header to 32 bytes, as upstream aligns only a header the
+     * block before it does not fall into; the others get 16. On processors with the Intel
+     * jump-conditional-code erratum the assembler pads any fused compare-and-branch that would cross
+     * a 32-byte line, so where a loop's body lands decides whether its hot path carries padding:
+     * BenchPGO's loop, entered by fall-through from its peeled first iteration, ran two nops an
+     * iteration and 10% slower than Oracle's, and at 32 runs 3% faster than it. The fourteen
+     * Renaissance benchmarks, the Quarkus quickstart and PetClinic are level, with the same peak
+     * memory and images of the same size. Without a profile the same alignment is a lottery the
+     * other way: BenchPGO 4% faster, but BranchBench 2% and PetClinic's front page 1.5-3% slower,
+     * from two builds each, and images up to 0.4% larger; so 16 stays. Given explicitly, the option
+     * is left as given.
+     */
+    private static void alignLoopHeadersAlike(EconomicMap<OptionKey<?>, Object> values) {
+        if (!values.containsKey(GraalOptions.LoopHeaderAlignment)) {
+            GraalOptions.LoopHeaderAlignment.update(values, GraalOptions.IsolatedLoopHeaderAlignment.getValue(new OptionValues(values)));
+        }
+    }
+
+    /**
+     * With a profile, lets loop inversion take a loop with several back edges too, which upstream's
+     * policy refuses. Inversion moves a loop's test to its end, so that each iteration runs one jump
+     * instead of two; a loop whose body ends in an if-else, as the hot loops of BenchPGO and
+     * BranchBench do, has two back edges and was left as it was, where Oracle's binary inverts it.
+     * With it BenchPGO runs 5% faster, BranchBench and JsonBench 1-2%, ArrayBench and GameOfLife
+     * the same, and the fourteen Renaissance benchmarks are 0.9% faster together (scrabble 2%,
+     * scala-stm-bench7 1.5%, none slower beyond its noise), with images of the same size on twelve
+     * and within 0.1% on the two others. Without a profile it is not measured, so the policy stays.
+     * Given explicitly, the option is left as given.
+     */
+    private static void invertLoopsWithSeveralBackEdges(EconomicMap<OptionKey<?>, Object> values) {
+        if (!values.containsKey(DefaultLoopPolicies.Options.InvertMultiEndLoops)) {
+            DefaultLoopPolicies.Options.InvertMultiEndLoops.update(values, true);
+        }
+    }
+
+    /**
+     * With a profile, marks every block that runs at least a tenth as often as the compilation's
+     * hottest as frequent, so that the scheduler copies a shared expression out of it onto its rare
+     * paths even at a small loss ({@code FrequentBlockSplitLoss}, left at its default). A value
+     * computed once in a hot loop and used on several rare paths out of it is live across the whole
+     * loop; when a rare path needs its register, the allocator stores the value at its definition,
+     * in the loop, every iteration. Copied onto the rare paths it is no longer live across them.
+     * BranchBench's loop stored three such values an iteration and runs 9% faster without them
+     * (912 million stores become 12 million); ArrayBench, BenchPGO, GameOfLife and JsonBench are
+     * level, as are the Quarkus quickstart and PetClinic, and the fourteen Renaissance benchmarks
+     * are 0.5% faster together with none slower beyond its noise. The samples' images are the same
+     * size, the services' and three of the fourteen 64 KB larger. The copies cost only where they
+     * land on a hot path or let the value sink down the loop, which the scheduler's rule refuses.
+     * Without a profile the frequencies are estimates and it is not measured, so no block is
+     * marked. Given explicitly, the option is left as given.
+     */
+    private static void copySharedExpressionsOntoRarePaths(EconomicMap<OptionKey<?>, Object> values) {
+        if (!values.containsKey(ControlFlowGraph.CFGOptions.FrequentBlockFraction)) {
+            ControlFlowGraph.CFGOptions.FrequentBlockFraction.update(values, 0.1D);
         }
     }
 
